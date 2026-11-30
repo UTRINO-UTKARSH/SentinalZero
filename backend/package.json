@@ -5,8 +5,8 @@
   "type": "module",
   "description": "SentinalZero API: keeps the Scrapingdog key server-side and turns its results into threat signals.",
   "scripts": {
-    "dev": "nodemon --watch --env-file-if-exists=.env src/server.js",
-    "start": "nodemon --env-file-if-exists=.env src/server.js",
+    "dev": "node --watch --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test \"test/**/*.test.js\"",
     "selfscan": "node scripts/selfscan.js"
   },
