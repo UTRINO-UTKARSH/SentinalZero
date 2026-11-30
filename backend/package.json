@@ -1,9 +1,17 @@
+
 {
-  "name": "sentinalzero-backend",
-  "private": true,
-  "version": "0.1.0",
+  "name": "sentinalzero-cli",
+  "version": "1.0.0",
   "type": "module",
-  "description": "SentinalZero API: keeps the Scrapingdog key server-side and turns its results into threat signals.",
+  "description": "AI-powered security scanning, vulnerability detection and automated remediation CLI",
+  "bin": {
+    "sentinalzero": "./cli/sentinalzero.js"
+  },
+  "files": [
+    "cli/",
+    "src/",
+    "scripts/"
+  ],
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
@@ -14,7 +22,17 @@
   "engines": {
     "node": ">=22"
   },
-  "bin": {
-    "sentinalzero": "cli/sentinalzero.js"
-  }
+  "keywords": [
+    "sentinalzero",
+    "security",
+    "cybersecurity",
+    "vulnerability-scanner",
+    "dependency-scanner",
+    "ai-security",
+    "cli",
+    "devsecops",
+    "remediation"
+  ],
+  "license": "MIT"
 }
+  

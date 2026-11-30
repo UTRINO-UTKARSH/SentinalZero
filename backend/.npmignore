@@ -1,0 +1,35 @@
+# Keep secrets and local data out of the published npm package.
+# (package.json "files" already limits the package to cli/, src/, scripts/;
+#  this file is a second safety net.)
+
+# secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# runtime data (alert log, watch list, fix reports, credit usage)
+data/
+src/data/
+
+# CLI output from running sentinalzero on this folder
+.sentinalzero/
+
+# tests & dev files
+test/
+*.test.js
+coverage/
+.nyc_output/
+
+# dependencies, logs, OS/editor junk
+node_modules/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tgz
+.git/
+.gitignore
