@@ -17,7 +17,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
-import { askProject, explainPackage, fixProject, lastReport, makeChain, scanProject, uploadReport } from './commands.js'
+import { aiMode, askProject, explainPackage, fixProject, lastReport, makeChain, scanProject, uploadReport } from './commands.js'
 import { applyConfig, clearConfig, CONFIG_FILE, mask, readConfig, writeConfig } from './config.js'
 import { ask, askHidden, bold, closePrompt, cyan, dim, green, red, say, yellow } from './ui.js'
 
@@ -63,25 +63,31 @@ const mustExist = (dir) => {
 async function login() {
   const cfg = readConfig()
   say(bold('SentinalZero login') + dim(` — saved to ${CONFIG_FILE} (your user profile only, never in a project)`))
-  say(dim('Press Enter to keep the current value.'))
-  const key = await askHidden(`Groq API key (console.groq.com/keys) [${mask(cfg.groqKey)}]: `)
+  say('AI needs ONE of these (both is best — the backend is used if your key fails):')
+  say(`  ${cyan('A.')} your own Groq key — free at console.groq.com/keys; your code goes straight to Groq`)
+  say(`  ${cyan('B.')} the SentinalZero backend URL + token — no Groq account needed; uses the project's key`)
+  say(dim('Press Enter to skip a question or keep the current value.'))
+  const key = await askHidden(`A. Your Groq API key [${mask(cfg.groqKey)}]: `)
   if (key) cfg.groqKey = key
-  const url = ((await ask(`Dashboard backend URL, for --upload (optional) [${cfg.backendUrl ?? 'not set'}]: `)) ?? '').trim()
+  const url = ((await ask(`B. SentinalZero backend URL, e.g. https://sentinalzero-s71i.onrender.com [${cfg.backendUrl ?? 'not set'}]: `)) ?? '').trim()
   if (url) {
     if (!/^https?:\/\//.test(url)) say(yellow('  ignored: must start with http:// or https://'))
     else cfg.backendUrl = url.replace(/\/$/, '')
   }
-  const tok = await askHidden(`Dashboard API token (SZ_API_TOKEN) [${mask(cfg.backendToken)}]: `)
+  const tok = await askHidden(`B. SentinalZero API token [${mask(cfg.backendToken)}]: `)
   if (tok) cfg.backendToken = tok
   writeConfig(cfg)
   say(green('Saved.'))
-  if (cfg.groqKey) {
-    process.env.GROQ_API_KEY = cfg.groqKey
-    try {
-      say(dim(`Groq models available for analysis: ${(await makeChain().chain()).join(' → ') || 'none of the configured ones'}`))
-    } catch (e) {
-      say(red(`Groq check failed: ${e.message}`))
-    }
+  // check what works now
+  if (cfg.groqKey) process.env.GROQ_API_KEY = cfg.groqKey
+  if (cfg.backendUrl) process.env.SZ_BACKEND_URL = cfg.backendUrl
+  if (cfg.backendToken) process.env.SZ_API_TOKEN = cfg.backendToken
+  if (!aiMode()) return say(yellow('No AI configured: scan and version fixes will work; code fixes and questions need A or B.'))
+  try {
+    const models = await makeChain().chain()
+    say(models.length ? green(`AI ready via ${aiMode()}: ${models.join(' → ')}`) : yellow('Saved, but no AI model answered — check the key / URL / token.'))
+  } catch (e) {
+    say(red(`AI check failed: ${e.message}`))
   }
 }
 
@@ -92,6 +98,7 @@ function showConfig() {
   say(`  Dashboard URL:   ${process.env.SZ_BACKEND_URL ?? dim('not set')}`)
   say(`  Dashboard token: ${process.env.SZ_API_TOKEN ? mask(process.env.SZ_API_TOKEN) : dim('not set')}`)
   say(`  Models:          ${process.env.SZ_FIX_MODELS ?? 'openai/gpt-oss-120b + 4 fallbacks (default)'}`)
+  say(`  AI comes from:   ${aiMode() ?? yellow('nowhere yet — AI is off (scan and version fixes still work)')}`)
 }
 
 /* ---------------- interactive session ---------------- */
@@ -110,7 +117,7 @@ const SESSION_HELP = `${bold('Commands')}
 
 async function session(root) {
   say(bold('SentinalZero') + dim(` · ${root}`))
-  say(dim(process.env.GROQ_API_KEY ? 'AI: openai/gpt-oss-120b (+4 fallbacks)' : 'AI off — run `login` to enable code analysis and questions'))
+  say(dim(aiMode() ? `AI: ${aiMode()}` : 'AI off — run `login` to turn on code fixes and questions'))
   let state = await scanProject(root)
   say('')
   say(dim('Type help for commands, or ask a question. exit to leave.'))

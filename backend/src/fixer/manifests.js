@@ -7,7 +7,9 @@ const posixDir = (f) => (dirname(f) === '.' ? '' : `${dirname(f).split('\\').joi
 const normPy = (n) => n.toLowerCase().replace(/[-_.]+/g, '-')
 
 // -> [{ file, before, after, description, pkg, kind }]  (one entry per changed file)
-export function planManifestFixes(findings, manifests, readFile) {
+// installed: Map name -> Set of every installed version (from the lockfile), so an override never
+// touches a copy on another major line that we aren't fixing
+export function planManifestFixes(findings, manifests, readFile, installed = new Map()) {
   const edits = new Map() // file -> { before, after, notes[] }
   const touch = (file, fn, note) => {
     let cur = edits.get(file)
@@ -25,6 +27,7 @@ export function planManifestFixes(findings, manifests, readFile) {
     return false
   }
   const manual = []
+  const indirect = new Map() // package.json -> [{ name, version, to, via }] (decided together below)
 
   for (const f of findings) {
     const r = f.result
@@ -42,10 +45,11 @@ export function planManifestFixes(findings, manifests, readFile) {
         } catch {
           continue
         }
-        done =
-          (r.direct === false
-            ? touch(pj, (t) => npmOverride(t, r.name, to), `${r.name}: override to ${to} (indirect, via ${r.via ?? 'a dependency'})`)
-            : touch(pj, (t) => npmBump(t, r.name, to), `${r.name}: ${r.version} → ${to}`)) || done
+        if (r.direct === false) {
+          if (!indirect.has(pj)) indirect.set(pj, [])
+          indirect.get(pj).push({ name: r.name, version: r.version, to, via: r.via ?? null, malicious: r.vulns.some((v) => v.malicious) })
+          done = true
+        } else done = touch(pj, (t) => npmBump(t, r.name, to), `${r.name}: ${r.version} → ${to}`) || done
       } else if (r.ecosystem === 'pypi' && /^requirements.*\.(txt|in)$/.test(name)) {
         done = touch(m, (t) => pyBump(t, r.name, to), `${r.name}: ${r.version} → ${to}`) || done
       } else if (r.ecosystem === 'maven' && name === 'pom.xml') {
@@ -57,6 +61,51 @@ export function planManifestFixes(findings, manifests, readFile) {
       }
     }
     if (!done) manual.push({ pkg: r.name, ecosystem: r.ecosystem, to, how: r.analysis.remedy?.command ?? r.analysis.remedy?.title })
+  }
+
+  // npm overrides force ONE version on every copy of a package, so they must not break anything:
+  //  - only within the same major version (a major jump can break the package that depends on it)
+  //  - one major line for the package -> a single override with the highest fix on that line
+  //  - several major lines (minimist 0.x and 1.x) -> per-parent overrides: { "coveralls": { "minimist": "1.2.6" } }
+  //  - a fix that needs a new major -> no override; the report says which parent to upgrade
+  for (const [pj, list] of indirect) {
+    const byName = new Map()
+    for (const x of list) {
+      if (!byName.has(x.name)) byName.set(x.name, [])
+      byName.get(x.name).push(x)
+    }
+    const plan = {} // name -> version | { parent: { name: version } }
+    const notes = []
+    for (const [name, items] of byName) {
+      const ok = []
+      for (const x of items) {
+        if (majorOf(x.version) === majorOf(x.to)) ok.push(x)
+        else
+          manual.push({
+            pkg: name,
+            ecosystem: 'npm',
+            to: x.to,
+            how: `${name}@${x.version} needs a major upgrade (→ ${x.to}) that an override could break. Upgrade ${x.via ?? 'the package that pulls it in'} to a release that depends on ${name} ${majorOf(x.to)}.x${x.malicious ? ' — or remove it: this version is malware' : ''}.`,
+          })
+      }
+      if (!ok.length) continue
+      const majors = new Set([...ok.map((x) => x.version), ...(installed.get(name) ?? [])].map(majorOf))
+      if (majors.size === 1) {
+        const to = maxBy(ok.map((x) => x.to))
+        plan[name] = to
+        notes.push(`${name}: override to ${to} (indirect, via ${[...new Set(ok.map((x) => x.via ?? '?'))].join(', ')})`)
+      } else {
+        for (const x of ok) {
+          if (!x.via) {
+            manual.push({ pkg: name, ecosystem: 'npm', to: x.to, how: `several versions of ${name} are installed; upgrade the package that pulls in ${name}@${x.version}` })
+            continue
+          }
+          plan[x.via] = { ...(typeof plan[x.via] === 'object' ? plan[x.via] : {}), [name]: x.to }
+          notes.push(`${name}: override to ${x.to} only under ${x.via}`)
+        }
+      }
+    }
+    if (Object.keys(plan).length) touch(pj, (t) => npmOverrides(t, plan), notes.join('; '))
   }
 
   return {
@@ -85,9 +134,31 @@ export function npmBump(text, name, to) {
 }
 
 export function npmOverride(text, name, to) {
+  return npmOverrides(text, { [name]: to })
+}
+
+// plan: { name: version } or { parent: { name: version } } — merged into existing overrides
+export function npmOverrides(text, plan) {
   const j = JSON.parse(text)
-  j.overrides = { ...(j.overrides ?? {}), [name]: to }
+  const cur = { ...(j.overrides ?? {}) }
+  for (const [k, v] of Object.entries(plan)) cur[k] = typeof v === 'object' && typeof cur[k] === 'object' ? { ...cur[k], ...v } : v
+  j.overrides = cur
   return JSON.stringify(j, null, indentOf(text)) + (text.endsWith('\n') ? '\n' : '')
+}
+
+// "1.2.3" -> "1"; for 0.x the minor is the compatibility line ("0.2.4" -> "0.2")
+export function majorOf(v) {
+  const [a, b] = String(v ?? '').replace(/^v/, '').split('.')
+  return a === '0' ? `0.${b}` : a
+}
+
+function maxBy(versions) {
+  return versions.reduce((best, v) => {
+    const pa = best.split('.').map(Number)
+    const pb = v.split('.').map(Number)
+    for (let i = 0; i < 3; i++) if ((pb[i] ?? 0) !== (pa[i] ?? 0)) return (pb[i] ?? 0) > (pa[i] ?? 0) ? v : best
+    return best
+  })
 }
 
 export function pyBump(text, name, to) {

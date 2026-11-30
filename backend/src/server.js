@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
 import { AlertLog, alertsFromSuspects } from './alerts.js'
 import { analyzeSource } from './evidence.js'
-import { Groq } from './groq.js'
+import { DEFAULT_FIX_MODELS, Groq, GroqChain } from './groq.js'
+import { CLI_TASKS } from './fixer/prompts.js'
 import { parseManifest } from './lockfiles.js'
 import { makeNotifier } from './notify.js'
 import { HANDLES } from './risk.js'
@@ -30,6 +31,16 @@ const groq = new Groq({
   maxPromptTokens: Number(env.GROQ_MAX_PROMPT_TOKENS ?? 500),
   maxOutputTokens: Number(env.GROQ_MAX_OUTPUT_TOKENS ?? 500),
   tokensPerMinute: env.GROQ_TOKENS_PER_MINUTE ? Number(env.GROQ_TOKENS_PER_MINUTE) : null,
+})
+// AI for the CLI when a developer has no Groq key of their own: the owner's key, the strongest model
+// first (openai/gpt-oss-120b + fallbacks), and only for the CLI's three jobs
+const cliChain = new GroqChain({
+  apiKey: env.GROQ_API_KEY,
+  models: (env.SZ_FIX_MODELS || DEFAULT_FIX_MODELS.join(',')).split(','),
+  maxPromptTokens: Number(env.SZ_FIX_PROMPT_TOKENS ?? 3000),
+  maxOutputTokens: Number(env.SZ_FIX_OUTPUT_TOKENS ?? 1500),
+  primaryWaitMs: Number(env.SZ_FIX_PRIMARY_WAIT_MS ?? 25_000),
+  log: {},
 })
 const ACCOUNT_REFRESH_MIN = Number(env.SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES ?? 30)
 const MAX_X_ENRICH = Number(env.SCRAPINGDOG_MAX_X_ENRICH ?? 2)
@@ -186,6 +197,11 @@ const get = {
     if (!r) throw new HttpError(404, 'Report not found')
     return r
   },
+  // GET /api/cli/models -> the model chain the CLI gets through this backend
+  '/api/cli/models': async () => {
+    if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
+    return { models: await cliChain.chain() }
+  },
   // GET /api/alerts -> newest first + whether the hash chain is intact
   '/api/alerts': async (qs) => ({ alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }),
 }
@@ -208,6 +224,23 @@ const post = {
     expensive: true,
     maxBody: MAX_FILE_BODY,
     fn: async (body) => runScan(body.packages, { profile: body.profile, signalLimit: SIGNAL_LIMIT }),
+  },
+
+  // POST /api/cli/complete { task: "fix"|"brief"|"ask", user, maxTokens } -> AI for the CLI.
+  // The backend uses its own fixed instructions for the task (the client can't send any), caps the
+  // size, and the route is token-protected and on the tighter rate limit. Code arrives already redacted.
+  '/api/cli/complete': {
+    expensive: true,
+    fn: async (body) => {
+      if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
+      const system = CLI_TASKS[body.task]
+      if (!system) throw new HttpError(400, 'Unknown task (expected fix, brief or ask)')
+      const user = String(body.user ?? '')
+      if (!user.trim() || user.length > 16_000) throw new HttpError(400, 'user text is required (max 16,000 characters)')
+      const maxTokens = Math.min(Math.max(Number(body.maxTokens) || 800, 100), 1500)
+      const r = await cliChain.json({ system, user, maxTokens })
+      return { data: r.data, model: r.model, fallbacks: r.fallbacks }
+    },
   },
 
   // POST /api/fix-reports { project, mode, markdown, summary } -> store a CLI fix report for the dashboard

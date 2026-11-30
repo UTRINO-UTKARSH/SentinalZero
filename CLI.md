@@ -14,6 +14,17 @@ sentinalzero login       # saves your Groq key (+ optional dashboard URL/token) 
 
 Settings live in your user profile, never in a project. Keys from environment variables or `--env-file` override the saved ones. `sentinalzero config` shows what's set (masked), and `sentinalzero logout` removes it.
 
+## Where the AI comes from
+
+`login` asks for two optional things; give one or both:
+
+| | What you enter | How it works |
+|---|---|---|
+| **A. Your own Groq key** | a key from console.groq.com/keys | The CLI calls Groq directly: fastest, and your code goes straight to Groq. |
+| **B. The SentinalZero backend** | backend URL + API token | No Groq account needed. The backend's key answers, but **only for the CLI's three jobs** (code fixes, advisory briefs, questions) with its own fixed instructions. It can't be used as a general chatbot. |
+
+The CLI uses **A first**. If A isn't set or fails (bad key, used-up quota, outage), it switches to **B** and says so. With neither, `scan` and dependency-version fixes still work; only code fixes and questions need AI. Either way, secrets are redacted before code leaves your machine, and every AI edit is validated on your machine. `sentinalzero config` shows which one is in use.
+
 ## Use it in any project
 
 ```bash

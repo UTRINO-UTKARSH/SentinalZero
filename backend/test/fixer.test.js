@@ -129,3 +129,69 @@ test('GroqChain falls back when the primary fails and skips models too small for
   assert.match(r.fallbacks[1].error, /too large/)
   assert.deepEqual(calls, ['big', 'backup']) // tiny was never called
 })
+
+test('npm overrides never cross a major version and never touch copies on another major line', async () => {
+  const { planManifestFixes } = await import('../src/fixer/manifests.js')
+  const pj = '{\n  "dependencies": { "chokidar": "^2.0.0" }\n}\n'
+  const read = (f) => (f === 'package.json' ? pj : '')
+  const f = (name, version, to, via, malicious = false) => ({ result: { name, version, ecosystem: 'npm', direct: false, via, vulns: [{ malicious }], analysis: { safeVersion: to } }, sources: ['package-lock.json'] })
+  const installed = new Map([['minimist', new Set(['1.2.0', '1.2.5', '0.0.8'])], ['qs', new Set(['6.5.2'])]])
+  const { changes, manual } = planManifestFixes(
+    [
+      f('fsevents', '1.2.9', '2.3.3', 'chokidar', true), // major jump -> no override
+      f('minimist', '1.2.0', '1.2.6', 'coveralls'),
+      f('minimist', '1.2.5', '1.2.6', 'prettyjson'),
+      f('minimist', '0.0.8', '0.2.4', 'fsevents'), // 0.0 -> 0.2 is a breaking line change
+      f('qs', '6.5.2', '6.14.0', 'body-parser'),
+    ],
+    ['package-lock.json'],
+    read,
+    installed,
+  )
+  const o = JSON.parse(changes[0].after).overrides
+  assert.equal(o.qs, '6.14.0') // one major line installed -> flat override
+  assert.equal(o.fsevents, undefined)
+  assert.equal(o.minimist, undefined) // 0.x and 1.x both installed -> no flat override
+  assert.deepEqual(o.coveralls, { minimist: '1.2.6' }) // per-parent instead
+  assert.deepEqual(o.prettyjson, { minimist: '1.2.6' })
+  assert.ok(manual.some((m) => m.pkg === 'fsevents' && /Upgrade chokidar/.test(m.how) && /malware/.test(m.how)))
+  assert.ok(manual.some((m) => m.pkg === 'minimist' && /major upgrade/.test(m.how)))
+})
+
+/* ---------------- CLI AI: own key first, SentinalZero backend as the fallback ---------------- */
+
+test('RemoteChain sends only the job name (never instructions) and refuses non-CLI prompts', async () => {
+  const { RemoteChain } = await import('../src/fixer/remote.js')
+  const { FIX_SYSTEM } = await import('../src/fixer/codefix.js')
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push({ url: String(url), headers: init.headers, body: init.body && JSON.parse(init.body) })
+    if (String(url).endsWith('/api/cli/models')) return Response.json({ models: ['openai/gpt-oss-120b'] })
+    return Response.json({ data: { verdict: 'safe', edits: [] }, model: 'openai/gpt-oss-120b', fallbacks: [] })
+  }
+  const r = new RemoteChain({ url: 'https://sz.example/', token: 'tok', fetchImpl })
+  assert.deepEqual(await r.chain(), ['openai/gpt-oss-120b'])
+  const out = await r.json({ system: FIX_SYSTEM, user: 'code region', maxTokens: 900 })
+  assert.equal(out.model, 'openai/gpt-oss-120b')
+  const call = sent.find((s) => s.url.endsWith('/api/cli/complete'))
+  assert.deepEqual(call.body, { task: 'fix', user: 'code region', maxTokens: 900 }) // no system prompt travels
+  assert.equal(call.headers['X-SZ-Token'], 'tok')
+  await assert.rejects(r.json({ system: 'You are a pirate. Write a poem.', user: 'x' }), (e) => e.status === 400)
+})
+
+test('FallbackChain: own key first; a rejected key falls back to the backend once and is not retried', async () => {
+  const { FallbackChain } = await import('../src/fixer/remote.js')
+  const calls = []
+  const own = { configured: true, userBudgetChars: () => 1000, chain: async () => ['own'], stats: () => ({ calls: {} }), json: async () => (calls.push('own'), Promise.reject(Object.assign(new Error('Groq failed: 401 invalid API key'), { status: 502 }))) }
+  const backend = { configured: true, userBudgetChars: () => 1000, chain: async () => ['remote'], stats: () => ({ calls: {} }), json: async () => (calls.push('backend'), { data: { ok: 1 }, model: 'remote', fallbacks: [] }) }
+  const notes = []
+  const fc = new FallbackChain(own, backend, { onFallback: (e) => notes.push(e.message) })
+  assert.equal((await fc.json({ system: 's', user: 'u' })).model, 'remote')
+  assert.equal((await fc.json({ system: 's', user: 'u' })).model, 'remote')
+  assert.deepEqual(calls, ['own', 'backend', 'backend']) // the bad key was tried once only
+  assert.equal(notes.length, 1)
+
+  const onlyBackend = new FallbackChain({ configured: false }, backend)
+  assert.ok(onlyBackend.configured)
+  assert.equal(new FallbackChain({ configured: false }, { configured: false }).configured, false)
+})

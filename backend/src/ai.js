@@ -448,7 +448,7 @@ export async function explainReport(groq, input) {
    for must appear in the advisory text (or its listed functions), so nothing is invented.
    ========================================================================= */
 
-const VULN_SYSTEM = `Explain one security advisory to the developer who uses the package. ${UNTRUSTED}
+export const VULN_SYSTEM = `Explain one security advisory to the developer who uses the package. ${UNTRUSTED}
 Input: package, installed version, advisory title and text, known vulnerable functions.
 Use only the advisory text. If it does not say something, return [] or null for that field.
 Output: {"attack":"what an attacker can do, max 30 words","affected_if":["condition under which an app is exploitable, max 20 words"] (max 3),"how_to_check":[{"what":"max 15 words","search":"a function, method, option or config key copied EXACTLY from the text"}] (max 3),"workaround":"mitigation if you cannot upgrade, max 35 words, or null","fix_note":"what the text says about the fix or upgrade, max 25 words, or null"}`
