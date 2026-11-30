@@ -1,6 +1,6 @@
 // Early warnings from the AI news filter: threats reported in community news that hit the user's
 // packages, each verified against npm/PyPI and checked against OSV.
-import { timeAgo } from '../lib/format'
+import { safeHref, timeAgo } from '../lib/format'
 import { Button, Spinner, Tag } from './ui'
 
 const TYPE = {
@@ -18,6 +18,12 @@ const STATUS = {
     note: 'Reported in the community, not in official databases yet',
     cls: 'border-red-500/40 bg-red-500/[0.07]',
     tag: 'red',
+  },
+  'single-source': {
+    label: 'Unconfirmed report',
+    note: 'Only one site reports it and the registry shows nothing unusual yet — watch it, don’t panic',
+    cls: 'border-amber-400/30 bg-amber-400/[0.04]',
+    tag: 'amber',
   },
   confirmed: { label: 'Confirmed', note: 'Now listed in official databases (OSV)', cls: 'border-orange-500/30 bg-orange-500/[0.05]', tag: 'amber' },
   'unknown-version': {
@@ -100,10 +106,11 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
                     {s.osvIds?.length > 0 && <> · {s.osvIds.join(', ')}</>}
                     {s.latest && <> · latest release {s.latest}</>}
                   </p>
+                  {s.corroboration?.length > 0 && <p className="mt-1 text-xs text-red-200/80">Backed by: {s.corroboration.join(' · ')}</p>}
                   {s.sources.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
                       {s.sources.map((src) => (
-                        <a key={src.url} href={src.url} target="_blank" rel="noreferrer noopener" className="max-w-xs truncate text-zinc-400 hover:text-white">
+                        <a key={src.url} href={safeHref(src.url)} target="_blank" rel="noreferrer noopener" className="max-w-xs truncate text-zinc-400 hover:text-white">
                           {src.source}: {src.title}
                         </a>
                       ))}

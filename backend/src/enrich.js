@@ -46,6 +46,9 @@ export const severityFromScore = (s) => (s == null ? null : s >= 9 ? 'critical' 
 /* ---------------- EPSS ---------------- */
 
 const epssCache = new Map() // cve -> { at, value }
+// if FIRST.org is unreachable (some networks block it), don't make every scan wait for the timeout
+let epssDownUntil = 0
+export const epssAvailable = () => Date.now() >= epssDownUntil
 
 export async function epss(cves, fetchImpl = fetch) {
   const out = {}
@@ -56,7 +59,7 @@ export async function epss(cves, fetchImpl = fetch) {
       if (hit.value) out[c] = hit.value
     } else todo.push(c)
   }
-  for (let i = 0; i < todo.length; i += 80) {
+  for (let i = 0; i < todo.length && epssAvailable(); i += 80) {
     const batch = todo.slice(i, i + 80)
     try {
       const res = await fetchImpl(`https://api.first.org/data/v1/epss?cve=${batch.join(',')}`, { signal: AbortSignal.timeout(15_000) })
@@ -68,7 +71,8 @@ export async function epss(cves, fetchImpl = fetch) {
         if (v) out[c] = v
       }
     } catch {
-      /* EPSS is best-effort: prioritisation falls back to CVSS */
+      // EPSS is best-effort: prioritisation falls back to CVSS. Retry in 10 minutes.
+      epssDownUntil = Date.now() + 10 * 60_000
     }
   }
   return out

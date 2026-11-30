@@ -236,11 +236,13 @@ flowchart LR
 | Account API | Scrapingdog | Remaining credits per key, for the key pool | free |
 | OSV.dev | Google / OpenSSF | Vulnerabilities and malware for exact package versions | free |
 | GitHub Advisory Database | GitHub | Official reviewed advisories | free (60/hour) |
-| npm registry / PyPI | npm / PSF | Latest versions | free |
+| npm registry / PyPI | npm / PSF | Latest versions, range resolution, **registry signals** (removed versions, new install scripts, new publishers, missing provenance, size jumps, typosquats) | free |
+| EPSS | FIRST.org | Chance a CVE is exploited in the next 30 days | free |
+| Known Exploited Vulnerabilities | CISA | "Exploited in the wild" flag | free |
 | Hacker News search | Algolia | Developer community discussion | free |
 | Chat Completions (LLM) | Groq | AI news filter (early warnings), smart input parser, smart search | per Groq plan |
 
-Scrapingdog is called only from the backend (the key stays in `backend/.env`); the public APIs are called from the browser.
+Every API except Hacker News is called from the backend, so keys stay in `backend/.env` and your dependency list leaves from one place.
 
 ---
  
@@ -251,7 +253,8 @@ Scrapingdog is called only from the backend (the key stays in `backend/.env`); t
 cd backend
 cp .env.example .env      # then put your key(s) in SCRAPINGDOG_API_KEYS — in .env, never in .env.example
 npm run dev               # http://localhost:8787
-npm test                  # unit tests (use a fake Scrapingdog, no credits spent)
+npm test                  # unit tests (fake APIs, no credits spent)
+npm run selfscan          # SentinalZero scans its own lockfiles (CI runs this too)
 ```
  
 **Frontend:**
@@ -259,8 +262,11 @@ npm test                  # unit tests (use a fake Scrapingdog, no credits spent
 cd Frontend
 npm install
 npm run dev               # http://localhost:5173 — /api is proxied to the backend
+npm test                  # frontend unit tests (vitest)
 ```
  
+Optional in `backend/.env`: `ALERT_WEBHOOK_URL` (Discord/Slack alerts from the background watcher), `GITHUB_TOKEN` (more advisory requests), `SZ_API_TOKEN` (required before exposing the API beyond your machine; put the same value in `Frontend/.env.local`). Keep keys **out of cloud-synced folders** like OneDrive, or set them as user environment variables instead of `.env`.
+
 If the backend isn't running or has no key, the News page still works with Hacker News and GitHub Advisories. The Scrapingdog results (GitHub, X, Reddit, news, blogs) are simply missing until the backend runs with a key; there is no dummy data.
  
 ---

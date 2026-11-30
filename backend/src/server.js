@@ -37,12 +37,16 @@ const PKG = /^@?[a-z0-9][\w.-]{0,213}(\/[\w.-]+)?$/i
 const MAX_BODY = 256 * 1024
 const MAX_FILE_BODY = 8 * 1024 * 1024 // lockfiles can be several MB
 
-const HOST = env.HOST || '127.0.0.1'
+// Hosting platforms (Render sets RENDER=true) route traffic to 0.0.0.0:$PORT through their own proxy;
+// on your own machine we stay on localhost.
+const ON_RENDER = Boolean(env.RENDER)
+const HOST = env.HOST || (ON_RENDER ? '0.0.0.0' : '127.0.0.1')
 const TOKEN = env.SZ_API_TOKEN?.trim() || ''
 const guard = createGuard({
   token: TOKEN,
   allowedOrigins: (env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173').split(','),
-  trustProxy: env.TRUST_PROXY === '1',
+  // behind Render's proxy every request comes from the proxy's address: rate-limit by X-Forwarded-For instead
+  trustProxy: env.TRUST_PROXY === '1' || (ON_RENDER && env.TRUST_PROXY !== '0'),
   limits: { default: { perMinute: Number(env.RATE_LIMIT_PER_MINUTE ?? 120) }, expensive: { perMinute: Number(env.EXPENSIVE_RATE_LIMIT_PER_MINUTE ?? 20) } },
 })
 
@@ -128,8 +132,11 @@ async function githubAdvisories(qs) {
 
 // expensive: spends Scrapingdog credits / Groq tokens or fans out to many public APIs -> tighter rate limit
 const get = {
-  // GET /api/health            (add ?refresh=1 to re-check each key's credits via the Account API)
-  '/api/health': async (qs) => ({
+  // GET /api/health — public (Render's health check uses it), so it says only "up", nothing about keys or credits
+  '/api/health': async () => ({ ok: true }),
+
+  // GET /api/status            (add ?refresh=1 to re-check each key's credits via the Account API) — needs the token
+  '/api/status': async (qs) => ({
     ok: true,
     scrapingdog: qs.get('refresh') ? await sd.refreshAccounts() : sd.stats(),
     ai: await aiStatus(),
@@ -295,7 +302,10 @@ const server = createServer(async (req, res) => {
 
 // Fail closed: never expose the API beyond this machine without a token
 if (!isLoopback(HOST) && !TOKEN) {
-  console.error(`Refusing to listen on ${HOST} without SZ_API_TOKEN: anyone on the network could spend your API credits. Set SZ_API_TOKEN in backend/.env.`)
+  console.error(
+    `Refusing to listen on ${HOST} without SZ_API_TOKEN: anyone on the internet could spend your API credits. ` +
+      `Set SZ_API_TOKEN${ON_RENDER ? ' in Render → your service → Environment' : ' in backend/.env'} (generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))").`,
+  )
   process.exit(1)
 }
 

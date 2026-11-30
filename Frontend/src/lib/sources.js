@@ -1,11 +1,10 @@
-// Live data sources that can be called straight from the browser (public, CORS-enabled, no key):
-//   - OSV.dev            official open-source vulnerability + malware database
-//   - GitHub Advisories  reviewed security advisories (60 requests/hour without a token)
-//   - Hacker News        community discussion (Algolia search API)
-//   - npm / PyPI         latest published versions
-//
-// Scrapingdog (GitHub issues, X, Reddit, blogs) needs an API key, which must never ship in
-// frontend code. It belongs behind a backend endpoint; see getCommunitySignals() in news.js.
+// Live data sources.
+//   - Hacker News (Algolia search API): called straight from the browser — it only ever sees the search
+//     words, never your package list.
+//   - GitHub Advisories, OSV.dev, npm / PyPI: called by OUR backend (/api/advisories, /api/scan), so your
+//     dependency list and IP address aren't sent from your browser to every service, and an optional
+//     GITHUB_TOKEN on the server lifts GitHub's 60 requests/hour limit.
+import { apiGet } from './backend'
 
 const cache = new Map()
 
@@ -20,91 +19,14 @@ async function getJSON(url, init, ttlMs = 5 * 60_000) {
   return data
 }
 
-/* ---------------- OSV ---------------- */
+/* ---------------- GitHub Advisories (via our backend) ---------------- */
 
-const OSV_ECOSYSTEM = { npm: 'npm', pypi: 'PyPI' }
-
-// Returns, for each package, the list of OSV ids affecting that exact version.
-export async function osvQueryBatch(pkgs) {
-  const body = JSON.stringify({
-    queries: pkgs.map((p) => ({ package: { name: p.name, ecosystem: OSV_ECOSYSTEM[p.ecosystem] }, version: p.version })),
-  })
-  const data = await getJSON('https://api.osv.dev/v1/querybatch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  })
-  return data.results.map((r) => (r.vulns ?? []).map((v) => v.id))
-}
-
-export function osvVuln(id) {
-  return getJSON(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, undefined, 60 * 60_000)
-}
-
-const SEV = { CRITICAL: 'critical', HIGH: 'high', MODERATE: 'medium', MEDIUM: 'medium', LOW: 'low' }
-
-// Flatten an OSV record into what the UI needs, for one specific package.
-export function normalizeOsv(v, pkgName) {
-  const malicious = v.id.startsWith('MAL-')
-  const affected = v.affected?.find((a) => a.package?.name === pkgName) ?? v.affected?.[0]
-  // GIT ranges hold commit hashes, not installable versions
-  const fixed =
-    affected?.ranges
-      ?.filter((r) => r.type !== 'GIT')
-      .flatMap((r) => r.events)
-      .find((e) => e.fixed)?.fixed ?? null
-  return {
-    id: v.id,
-    aliases: v.aliases ?? [],
-    title: v.summary || v.details?.split('\n')[0]?.slice(0, 140) || v.id,
-    details: (v.details ?? '').split('\n---')[0].trim(),
-    severity: malicious ? 'critical' : (SEV[v.database_specific?.severity] ?? 'unknown'),
-    malicious,
-    fixed,
-    published: v.published ?? v.modified,
-    url: `https://osv.dev/vulnerability/${v.id}`,
-    references: (v.references ?? []).slice(0, 5).map((r) => r.url),
-  }
-}
-
-/* ---------------- Registries ---------------- */
-
-export async function latestVersion(pkg) {
-  if (pkg.ecosystem === 'pypi') {
-    const d = await getJSON(`https://pypi.org/pypi/${encodeURIComponent(pkg.name)}/json`, undefined, 60 * 60_000)
-    return d.info.version
-  }
-  const d = await getJSON(`https://registry.npmjs.org/${pkg.name.replace('/', '%2F')}/latest`, undefined, 60 * 60_000)
-  return d.version
-}
-
-/* ---------------- GitHub Advisories ---------------- */
-
-const GH_ECOSYSTEM = { npm: 'npm', pypi: 'pip' }
-
-export async function githubAdvisories({ ecosystem, affects, severity, perPage = 30, page = 0 } = {}) {
-  const q = new URLSearchParams({ per_page: String(perPage), sort: 'published', direction: 'desc' })
-  if (page > 0) q.set('page', String(page + 1)) // GitHub pages are 1-based
-  if (ecosystem) q.set('ecosystem', GH_ECOSYSTEM[ecosystem] ?? ecosystem)
+export function githubAdvisories({ ecosystem, affects, severity, perPage = 30, page = 0 } = {}) {
+  const q = new URLSearchParams({ perPage: String(perPage), page: String(page) })
+  if (ecosystem) q.set('ecosystem', ecosystem)
   if (affects) q.set('affects', affects)
   if (severity) q.set('severity', severity)
-  const list = await getJSON(`https://api.github.com/advisories?${q}`, { headers: { Accept: 'application/vnd.github+json' } }, 10 * 60_000)
-  return list.map((a) => ({
-    id: a.ghsa_id,
-    cve: a.cve_id,
-    title: a.summary,
-    severity: a.severity === 'moderate' ? 'medium' : a.severity,
-    cvss: a.cvss_severities?.cvss_v3?.score || a.cvss?.score || null,
-    malware: a.type === 'malware',
-    published: a.published_at,
-    url: a.html_url,
-    packages: (a.vulnerabilities ?? []).map((v) => ({
-      name: v.package?.name,
-      ecosystem: v.package?.ecosystem,
-      range: v.vulnerable_version_range,
-      fixed: v.first_patched_version,
-    })),
-  }))
+  return apiGet(`/api/advisories?${q}`)
 }
 
 /* ---------------- Hacker News ---------------- */

@@ -3,8 +3,9 @@ import { Link } from 'react-router-dom'
 import EarlyWarningsPanel from '../../components/EarlyWarnings'
 import { ALERT_STATUSES, scanForEarlyWarnings, useAiStatus } from '../../lib/ai'
 import { Button, Empty, Icon, PageHeader, SeverityBadge, Spinner, Stat, Tag } from '../../components/ui'
-import { timeAgo } from '../../lib/format'
-import { bySeverity, pkgKey } from '../../lib/packages'
+import { moneyRange, safeHref, timeAgo } from '../../lib/format'
+import { resultKey } from '../../lib/packages'
+import { getAlerts } from '../../lib/watch'
 import { githubAdvisories } from '../../lib/sources'
 import { useWorkspace } from '../../lib/workspace'
 
@@ -12,6 +13,7 @@ const TABS = [
   { id: 'mine', label: 'Your packages' },
   { id: 'early', label: 'Early warnings' },
   { id: 'official', label: 'Official sources' },
+  { id: 'history', label: 'Alert history' },
 ]
 
 export default function Reports() {
@@ -43,6 +45,7 @@ export default function Reports() {
       )}
       {tab === 'early' && <EarlyWarnings />}
       {tab === 'official' && <Official />}
+      {tab === 'history' && <History />}
     </>
   )
 }
@@ -77,7 +80,8 @@ function MyPackages() {
   const [openId, setOpenId] = useState(null)
 
   const rows = useMemo(
-    () => (scan?.results ?? []).flatMap((r) => r.vulns.map((v) => ({ r, v, key: `${pkgKey(r)}|${v.id}` }))).sort((a, b) => bySeverity(a.v, b.v)),
+    // highest priority first: severity × exploitation (KEV / EPSS) × exposure × what the app handles
+    () => (scan?.results ?? []).flatMap((r) => r.vulns.map((v) => ({ r, v, key: `${resultKey(r)}|${v.id}` }))).sort((a, b) => (b.v.assessment?.priority ?? 0) - (a.v.assessment?.priority ?? 0)),
     [scan],
   )
 
@@ -99,10 +103,10 @@ function MyPackages() {
   return (
     <>
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Open issues" value={rows.length} tone={rows.length ? 'danger' : 'safe'} sub={`from test ${timeAgo(scan.at)}`} />
-        <Stat label="Critical" value={count('critical')} tone={count('critical') ? 'danger' : 'default'} />
-        <Stat label="High" value={count('high')} tone={count('high') ? 'warn' : 'default'} />
-        <Stat label="Affected packages" value={new Set(rows.map((x) => x.r.name)).size} sub={`of ${scan.results.length} tested`} />
+        <Stat label="Open issues" value={rows.length} tone={rows.length ? 'danger' : 'safe'} sub={`in ${new Set(rows.map((x) => x.r.name)).size} of ${scan.results.length} packages · ${timeAgo(scan.at)}`} />
+        <Stat label="Exploited now" value={rows.filter((x) => x.v.kev || x.v.malicious).length} tone={rows.some((x) => x.v.kev || x.v.malicious) ? 'danger' : 'safe'} sub="malware + CISA KEV" />
+        <Stat label="Critical / high" value={`${count('critical')} / ${count('high')}`} tone={count('critical') ? 'danger' : count('high') ? 'warn' : 'default'} />
+        <Stat label="Money at risk" value={scan.summary?.moneyAtRisk ? moneyRange(scan.summary.moneyAtRisk) : '—'} tone={scan.summary?.moneyAtRisk?.high ? 'danger' : 'default'} sub={scan.summary?.moneyAtRisk ? 'estimate from your app profile' : 'set your app profile in Package test'} />
       </div>
 
       <div className="mb-4 flex flex-wrap gap-2">
@@ -140,11 +144,16 @@ function VulnRow({ r, v, open, onToggle }) {
   return (
     <li className={`rounded-2xl border transition ${open ? 'border-white/15 bg-zinc-900/80' : 'border-white/[0.07] bg-zinc-900/40 hover:border-white/15'}`}>
       <button onClick={onToggle} className="flex w-full flex-wrap items-center gap-3 p-4 text-left">
+        <span className={`w-8 text-center font-mono text-xs font-bold ${(v.assessment?.priority ?? 0) >= 70 ? 'text-red-300' : 'text-zinc-500'}`} title="Priority 0–100">
+          {v.assessment?.priority ?? '—'}
+        </span>
         <SeverityBadge level={v.severity} />
         {v.malicious && <Tag tone="red">☠ Malware</Tag>}
+        {v.kev && <Tag tone="red">Exploited (KEV)</Tag>}
         <span className="font-mono text-sm text-zinc-200">
           {r.name}
           <span className="text-red-400">@{r.version}</span>
+          {r.direct === false && <span className="ml-1 text-[10px] text-zinc-500">indirect</span>}
         </span>
         <span className="min-w-0 flex-1 truncate text-sm text-white">{v.title}</span>
         <span className="text-xs text-zinc-500">{timeAgo(v.published)}</span>
@@ -160,6 +169,8 @@ function VulnRow({ r, v, open, onToggle }) {
             ))}
           </div>
           {v.details && <p className="max-h-48 overflow-y-auto whitespace-pre-line text-zinc-400">{v.details.slice(0, 1200)}</p>}
+
+          <Risk v={v} r={r} />
 
           <div className="grid gap-3 sm:grid-cols-3">
             <Info label="Installed" value={r.version} tone="red" />
@@ -185,11 +196,11 @@ function VulnRow({ r, v, open, onToggle }) {
           )}
 
           <div className="flex flex-wrap items-center gap-4 text-xs">
-            <a href={v.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-red-400 hover:text-red-300">
+            <a href={safeHref(v.url)} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-red-400 hover:text-red-300">
               View on OSV <Icon name="external" className="h-3 w-3" />
             </a>
             {v.references.slice(0, 3).map((u) => (
-              <a key={u} href={u} target="_blank" rel="noreferrer noopener" className="max-w-xs truncate text-zinc-500 hover:text-white">
+              <a key={u} href={safeHref(u)} target="_blank" rel="noreferrer noopener" className="max-w-xs truncate text-zinc-500 hover:text-white">
                 {u.replace(/^https?:\/\/(www\.)?/, '')}
               </a>
             ))}
@@ -197,6 +208,37 @@ function VulnRow({ r, v, open, onToggle }) {
         </div>
       )}
     </li>
+  )
+}
+
+
+// Why this issue ranks where it does: CVSS, EPSS, KEV, exposure, money at risk, compliance
+function Risk({ v, r }) {
+  const a = v.assessment
+  return (
+    <div className="space-y-2">
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Info label="CVSS" value={v.cvss != null ? `${v.cvss} / 10` : '—'} tone={v.cvss >= 9 ? 'red' : v.cvss >= 7 ? 'amber' : undefined} />
+        <Info label="Exploit chance (EPSS, 30 days)" value={v.epss != null ? `${(v.epss * 100).toFixed(v.epss < 0.01 ? 2 : 1)}%` : '—'} tone={v.epss >= 0.1 ? 'red' : undefined} />
+        <Info label="Exploited in the wild" value={v.kev ? `Yes (KEV, ${v.kev.dateAdded})` : v.malicious ? 'Malware' : 'Not known'} tone={v.kev || v.malicious ? 'red' : undefined} />
+        <Info label="Money at risk" value={a?.moneyAtRisk ? moneyRange(a.moneyAtRisk) : '—'} tone={a?.moneyAtRisk ? 'red' : undefined} />
+      </div>
+      {a && (
+        <p className="text-xs text-zinc-500">
+          Priority {a.priority}: {[v.malicious ? 'malicious code' : `${v.severity} severity`, ...a.why].join(' · ')}
+          {r.via ? ` · pulled in by ${r.via}` : ''}
+        </p>
+      )}
+      {a?.compliance?.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {a.compliance.map((c) => (
+            <span key={c.id} title={c.note} className="rounded-md border border-sky-400/30 bg-sky-400/5 px-2 py-0.5 text-[11px] text-sky-200">
+              {c.id}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -224,7 +266,7 @@ function EarlyWarnings() {
     setScanning(true)
     setError(null)
     try {
-      ws.setAlerts(await scanForEarlyWarnings(ws.packages))
+      ws.setAlerts(await scanForEarlyWarnings(ws.packages, ws.appName))
     } catch (e) {
       setError(e.message)
     }
@@ -258,7 +300,7 @@ function EarlyWarnings() {
                 {s.versions.length > 0 && <span className="font-mono text-xs text-red-300">{s.versions.join(', ')}</span>}
                 <span className="min-w-0 flex-1 truncate text-zinc-400">{s.summary}</span>
                 {s.sources[0] && (
-                  <a href={s.sources[0].url} target="_blank" rel="noreferrer noopener" className="text-xs text-red-400 hover:text-red-300">
+                  <a href={safeHref(s.sources[0].url)} target="_blank" rel="noreferrer noopener" className="text-xs text-red-400 hover:text-red-300">
                     Source →
                   </a>
                 )}
@@ -356,7 +398,7 @@ function Official() {
                   {a.cve && <span>· {a.cve}</span>}
                   <span className="ml-auto">{timeAgo(a.published)}</span>
                 </div>
-                <a href={a.url} target="_blank" rel="noreferrer noopener" className="mt-1.5 block font-semibold text-white hover:text-red-300">
+                <a href={safeHref(a.url)} target="_blank" rel="noreferrer noopener" className="mt-1.5 block font-semibold text-white hover:text-red-300">
                   {a.title}
                 </a>
                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -373,6 +415,99 @@ function Official() {
               </li>
             )
           })}
+        </ul>
+      )}
+    </>
+  )
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Alert history: append-only, hash-chained log kept by the backend    */
+/* ------------------------------------------------------------------ */
+
+const KIND = {
+  malware: 'Malware',
+  exploited: 'Exploited (KEV)',
+  vulnerability: 'Vulnerability',
+  'registry-signal': 'Registry signal',
+  'early-warning': 'Early warning',
+  'news-confirmed': 'News + OSV',
+}
+
+function History() {
+  const [state, setState] = useState({ data: null, error: null, reload: 0 })
+  useEffect(() => {
+    let alive = true
+    getAlerts().then(
+      (data) => alive && setState((s) => ({ ...s, data, error: null })),
+      (e) => alive && setState((s) => ({ ...s, error: e.message })),
+    )
+    return () => {
+      alive = false
+    }
+  }, [state.reload])
+
+  if (state.error)
+    return (
+      <Empty icon="!" title="Couldn't load the alert history">
+        {state.error}
+      </Empty>
+    )
+  if (!state.data)
+    return (
+      <div className="flex items-center gap-3 py-16 text-sm text-zinc-400">
+        <Spinner /> Loading alert history…
+      </div>
+    )
+  const { alerts, integrity } = state.data
+  return (
+    <>
+      <div
+        className={`mb-4 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-sm ${integrity.ok ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-200' : 'border-red-500/40 bg-red-500/10 text-red-200'}`}
+      >
+        {integrity.ok
+          ? `✓ Integrity verified: all ${integrity.count} records are hash-chained and unchanged.`
+          : `✗ Tampering detected at record ${integrity.brokenAt + 1}: ${integrity.reason}.`}
+        <Button variant="ghost" className="ml-auto !py-1 text-xs" onClick={() => setState((s) => ({ ...s, reload: s.reload + 1 }))}>
+          <Icon name="refresh" className="h-3.5 w-3.5" /> Refresh
+        </Button>
+      </div>
+      {alerts.length === 0 ? (
+        <Empty icon="◎" title="No alerts recorded yet">
+          Alerts are recorded by the background watcher (Package test → Background watch) and by AI news scans. Each finding is stored once, with the time it was first seen.
+        </Empty>
+      ) : (
+        <ul className="space-y-2">
+          {alerts.map(({ record: a, hash }) => (
+            <li key={hash} className="rounded-2xl border border-white/[0.07] bg-zinc-900/40 p-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                <SeverityBadge level={a.severity} />
+                <Tag tone={a.kind === 'malware' || a.kind === 'exploited' || a.kind === 'early-warning' ? 'red' : 'default'}>{KIND[a.kind] ?? a.kind}</Tag>
+                <span className="font-mono text-zinc-200">
+                  {a.package}
+                  {a.version ? `@${a.version}` : ''}
+                </span>
+                <span>· via {a.source}</span>
+                <span className="ml-auto" title={new Date(a.at).toLocaleString()}>
+                  first seen {timeAgo(a.at)}
+                </span>
+              </div>
+              <div className="mt-1.5 text-sm text-white">
+                {safeHref(a.url) ? (
+                  <a href={safeHref(a.url)} target="_blank" rel="noreferrer noopener" className="hover:text-red-300">
+                    {a.title}
+                  </a>
+                ) : (
+                  a.title
+                )}
+              </div>
+              {a.detail && <div className="mt-0.5 text-xs text-zinc-400">{a.detail}</div>}
+              <div className="mt-1 font-mono text-[10px] text-zinc-600" title="SHA-256 over the previous record's hash + this record">
+                #{hash.slice(0, 16)}
+              </div>
+            </li>
+          ))}
         </ul>
       )}
     </>

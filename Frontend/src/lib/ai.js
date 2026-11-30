@@ -24,11 +24,18 @@ export function useAiStatus() {
   return status // null while loading
 }
 
-const toStack = (packages) => packages.map(({ name, version, ecosystem }) => ({ name, version: version ?? null, ecosystem }))
+// AI features work on npm / PyPI packages; with a lockfile, direct dependencies come first (max 300)
+const toStack = (packages) =>
+  packages
+    .filter((p) => p.ecosystem === 'npm' || p.ecosystem === 'pypi')
+    .sort((a, b) => Number(b.direct !== false) - Number(a.direct !== false))
+    .slice(0, 300)
+    .map(({ name, version, ecosystem }) => ({ name, version: version ?? null, ecosystem }))
 
 // ① classify news items and get verified suspects / early warnings for the stack
-export function aiFilter(items, packages) {
+export function aiFilter(items, packages, appName) {
   return apiPost('/api/ai/filter', {
+    appName,
     items: items.map(({ id, source, title, snippet, url }) => ({ id, source, title, snippet: snippet ?? '', url })),
     packages: toStack(packages),
   })
@@ -48,13 +55,13 @@ export function aiSearch(q, packages) {
 export const isQuestion = (q) => /\?\s*$/.test(q) || q.trim().split(/\s+/).length >= 3
 
 // Statuses worth alerting on
-export const ALERT_STATUSES = new Set(['early-warning', 'confirmed', 'unknown-version'])
+export const ALERT_STATUSES = new Set(['early-warning', 'confirmed', 'single-source', 'unknown-version'])
 
 // Scan the latest community news for the user's stack and return verified suspects.
 // Uses Scrapingdog (~20 credits unless cached) + Groq.
-export async function scanForEarlyWarnings(packages) {
-  const [fast, community] = await Promise.all([fastSources({ query: '' }), communitySignals('', packages)])
+export async function scanForEarlyWarnings(packages, appName) {
+  const [fast, community] = await Promise.all([fastSources({ query: '' }), communitySignals('', packages.filter((p) => p.direct !== false))])
   const items = [...community.items.filter((i) => i.live), ...fast.items.filter((i) => !i.official)].slice(0, 20) // small batches keep Groq under its rate limit
-  const r = await aiFilter(items, packages)
+  const r = await aiFilter(items, packages, appName)
   return { ...r, scannedAt: new Date().toISOString(), scanned: items.length }
 }

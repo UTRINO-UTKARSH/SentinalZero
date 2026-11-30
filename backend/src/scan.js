@@ -6,7 +6,7 @@
 // Used by POST /api/scan, the background watcher and `npm run selfscan`.
 
 import { assess, cleanProfile, totals } from './risk.js'
-import { cvss3Score, epss, kev, severityFromScore } from './enrich.js'
+import { cvss3Score, epss, epssAvailable, kev, severityFromScore } from './enrich.js'
 import { ECOSYSTEMS, MAX_PACKAGES, OSV_ECOSYSTEM } from './lockfiles.js'
 import { bySignalSeverity, registrySignals, resolveVersion } from './registry.js'
 import { mapLimit } from './verify.js'
@@ -134,7 +134,9 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
   // 1. versions (and latest release for direct dependencies)
   onProgress(`Resolving versions for ${packages.length} packages…`)
   const needsRegistry = (p) => (p.ecosystem === 'npm' || p.ecosystem === 'pypi') && (!p.version || p.direct !== false)
-  const resolved = await mapLimit(packages, 8, async (p) => {
+  // requestedVersion: what the user gave us (the UI matches results back to its list with it)
+  const resolved = await mapLimit(packages, 8, async (p0) => {
+    const p = { ...p0, requestedVersion: p0.version }
     if (!needsRegistry(p)) return { ...p, versionFrom: p.version ? 'lockfile' : null, latest: null }
     try {
       const r = await resolveVersion(p, fetchImpl)
@@ -173,6 +175,7 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
   // 3. EPSS + KEV for every CVE we found
   const cves = [...new Set([...vulnsOf.values()].flat().flatMap((v) => [v.id, ...v.aliases]).filter((x) => /^CVE-/.test(x)))]
   const [epssMap, kevMap] = cves.length ? await Promise.all([epss(cves, fetchImpl), kev(cves, fetchImpl)]) : [{}, {}]
+  if (cves.length && !epssAvailable()) warnings.push('EPSS (api.first.org) is unreachable from this server, so exploit-probability scores are missing; priorities use CVSS and CISA KEV.')
 
   // 4. registry signals: direct dependencies first, then indirect, up to the limit
   const order = (p) => (p.direct === true && !p.dev ? 0 : p.direct === true ? 1 : p.direct === null ? 2 : p.dev ? 4 : 3)

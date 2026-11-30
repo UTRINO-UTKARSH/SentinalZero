@@ -39,7 +39,7 @@ export async function communitySignals(query, packages, { fresh = false, page = 
   const pypi = packages.filter((p) => p.ecosystem === 'pypi').length
   const qs = new URLSearchParams({
     q: query,
-    packages: packages.map((p) => p.name).join(','),
+    packages: packages.slice(0, 8).map((p) => p.name).join(','), // the backend uses at most 8
     ecosystem: pypi > packages.length / 2 ? 'pypi' : 'npm', // the stack's main ecosystem
     page: String(page),
   })

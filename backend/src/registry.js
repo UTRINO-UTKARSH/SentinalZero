@@ -42,6 +42,9 @@ export function npmInfo(name, fetchImpl = fetch) {
       versions[v] = {
         time: d.time?.[v] ?? null,
         publisher: m._npmUser?.name ?? null,
+        publisherDomain: String(m._npmUser?.email ?? '').split('@')[1]?.toLowerCase() || null,
+        // npm "trusted publishing": released by CI over OIDC, not with a personal token
+        trusted: Boolean(m._npmUser?.trustedPublisher),
         installScript: Boolean(s.preinstall || s.install || s.postinstall || m.hasInstallScript),
         provenance: Boolean(m.dist?.attestations?.provenance || m.dist?.attestations),
         size: m.dist?.unpackedSize ?? null,
@@ -108,13 +111,19 @@ const HOURS = 3_600_000
 function previousOf(info, version) {
   const t = info.versions[version]?.time
   if (!t) return null
-  let best = null
-  for (const [v, m] of Object.entries(info.versions)) {
-    if (v === version || !m.time || m.time >= t) continue
-    if (parse(v)?.pre.length) continue
-    if (!best || m.time > info.versions[best].time) best = v
+  // prefer the same major line (backport releases on other lines are not comparable)
+  const major = parse(version)?.major
+  const pick = (sameMajor) => {
+    let best = null
+    for (const [v, m] of Object.entries(info.versions)) {
+      if (v === version || !m.time || m.time >= t) continue
+      const pv = parse(v)
+      if (!pv || pv.pre.length || (sameMajor && pv.major !== major)) continue
+      if (!best || m.time > info.versions[best].time) best = v
+    }
+    return best
   }
-  return best
+  return (major != null && pick(true)) || pick(false)
 }
 
 function npmVersionSignals(info, version, { now, label = '' }) {
@@ -140,8 +149,13 @@ function npmVersionSignals(info, version, { now, label = '' }) {
     if (m.installScript && !prev.installScript) {
       out.push({ id: 'install-script-added', severity: 'high', version, title: `${label}${version} added an install script`, detail: `Runs code during npm install; ${prevV} did not. Most npm malware runs this way.` })
     }
-    const earlier = new Set(Object.values(info.versions).filter((x) => x.time && x.time < m.time).map((x) => x.publisher).filter(Boolean))
-    if (m.publisher && earlier.size && !earlier.has(m.publisher)) {
+    const before = Object.values(info.versions).filter((x) => x.time && x.time < m.time)
+    const earlier = new Set(before.map((x) => x.publisher).filter(Boolean))
+    const earlierDomains = new Set(before.map((x) => x.publisherDomain).filter(Boolean))
+    // Not suspicious: a move to CI trusted publishing (signed provenance), or a new account from the
+    // same organisation's email domain (e.g. one @microsoft.com account replacing another)
+    const benignChange = m.trusted || (m.provenance && !prev.provenance) || (m.publisherDomain && !/^(gmail|outlook|hotmail|yahoo|proton(mail)?|icloud)\./.test(m.publisherDomain) && earlierDomains.has(m.publisherDomain))
+    if (m.publisher && earlier.size && !earlier.has(m.publisher) && !benignChange) {
       // big teams rotate publishers often, so a new name matters most on packages with few publishers
       out.push({ id: 'new-publisher', severity: earlier.size >= 5 ? 'medium' : 'high', version, title: `${label}${version} published by a new account`, detail: `"${m.publisher}" never published this package before. Check it's a real maintainer change, not a hijack.` })
     }
@@ -153,7 +167,8 @@ function npmVersionSignals(info, version, { now, label = '' }) {
     }
   }
   if (ago != null && ago < 72) {
-    out.push({ id: 'very-new-release', severity: out.length ? 'high' : 'low', version, title: `${label}${version} is only ${Math.max(1, Math.round(ago))}h old`, detail: 'New releases are where hijacks land; most are caught within 72 hours. Hold upgrades for a few days.' })
+    // on its own a new release is only informational; next to another red flag it is serious
+    out.push({ id: 'very-new-release', severity: out.some((x) => x.severity === 'high') ? 'high' : 'low', version, title: `${label}${version} is only ${Math.max(1, Math.round(ago))}h old`, detail: 'New releases are where hijacks land; most are caught within 72 hours. Hold upgrades for a few days.' })
   }
   return out
 }
@@ -172,7 +187,7 @@ function pypiVersionSignals(info, version, { now, label = '' }) {
     out.push({ id: 'size-jump', severity: 'medium', version, title: `${label}${version} is ${Math.round(m.size / prev.size)}× bigger`, detail: `Largest file grew from ${Math.round(prev.size / 1024)} KB to ${Math.round(m.size / 1024)} KB.` })
   }
   const ago = m.time ? (now - Date.parse(m.time)) / HOURS : null
-  if (ago != null && ago < 72) out.push({ id: 'very-new-release', severity: out.length ? 'high' : 'low', version, title: `${label}${version} is only ${Math.max(1, Math.round(ago))}h old`, detail: 'Brand-new releases have not been vetted yet.' })
+  if (ago != null && ago < 72) out.push({ id: 'very-new-release', severity: out.some((x) => x.severity === 'high') ? 'high' : 'low', version, title: `${label}${version} is only ${Math.max(1, Math.round(ago))}h old`, detail: 'Brand-new releases have not been vetted yet.' })
   return out
 }
 

@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Icon } from '../components/ui'
+import { setWatch } from '../lib/watch'
 import { useWorkspace, WorkspaceProvider } from '../lib/workspace'
 
 export default function Dashboard() {
@@ -116,6 +117,36 @@ function SidebarSearch() {
   )
 }
 
+// Your dependency list is a map of what an attacker could target: one click wipes it from this browser
+// and stops the backend from watching it. (The alert history stays: it is tamper-evident by design.)
+function ForgetButton() {
+  const ws = useWorkspace()
+  const [confirm, setConfirm] = useState(false)
+  if (!ws.packages.length && !ws.scan) return null
+  return confirm ? (
+    <div className="mt-2 flex items-center gap-2 text-[11px]">
+      <span className="text-zinc-400">Delete list, results and watch?</span>
+      <button
+        onClick={async () => {
+          await setWatch({ enabled: false, packages: [] }).catch(() => {})
+          ws.reset()
+          setConfirm(false)
+        }}
+        className="font-semibold text-red-400 hover:text-red-300"
+      >
+        Yes
+      </button>
+      <button onClick={() => setConfirm(false)} className="text-zinc-500 hover:text-white">
+        No
+      </button>
+    </div>
+  ) : (
+    <button onClick={() => setConfirm(true)} className="mt-2 text-[11px] text-zinc-500 hover:text-red-300">
+      Forget my data
+    </button>
+  )
+}
+
 function Sidebar() {
   const ws = useWorkspace()
   const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
@@ -148,6 +179,7 @@ function Sidebar() {
             Edit
           </NavLink>
         </div>
+        <ForgetButton />
       </div>
 
       <nav className="mt-5 flex-1 space-y-6 overflow-y-auto px-3">

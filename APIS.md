@@ -203,7 +203,7 @@ Scripts and styles are stripped before extraction; nothing from the page is exec
 | **Endpoint** | `GET https://api.scrapingdog.com/account` |
 | **Cost** | free (no credits) |
 | **Code** | `backend/src/scrapingdog.js` → `refreshAccounts()` |
-| **Triggered by** | Backend startup, every `SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES` (default 30), and `GET /api/health?refresh=1` |
+| **Triggered by** | Backend startup, every `SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES` (default 30), and `GET /api/status?refresh=1` |
 
 **Parameters we send:** `api_key`.
 
@@ -242,7 +242,7 @@ Configured in `backend/.env` (never in `.env.example`, which is committed):
 - Credits are reserved before a call and refunded if it fails (Scrapingdog only charges successful calls).
 - Two identical requests at the same moment share one call.
 - The Refresh button bypasses the cache (`fresh=1`); normal searches don't.
-- Keys appear only as `…last4` in logs, errors and `/api/health`.
+- Keys appear only as `…last4` in logs, errors and `/api/status` (token-protected).
 
 **Typical cost:** one uncached News load ≈ 10 credits (Search 5 + News 5) + 5 per enriched X post (2 by default) = **~20 credits**. Analyze source = 1 credit (5 for an X post).
 
@@ -250,7 +250,7 @@ Configured in `backend/.env` (never in `.env.example`, which is committed):
 
 ## 4. Public APIs
 
-Called directly from the browser (`Frontend/src/lib/sources.js`). No keys. Responses are cached in memory for 5–60 minutes.
+No keys needed. **Only Hacker News is called from the browser** (it only sees search words). OSV, GitHub Advisories, npm, PyPI, EPSS and CISA KEV are called by **our backend**, so the user's dependency list and IP address are not sent from their browser to every service. Responses are cached in memory for 5 minutes – 12 hours.
 
 ### 4.1 OSV.dev
 
@@ -259,13 +259,13 @@ Called directly from the browser (`Frontend/src/lib/sources.js`). No keys. Respo
 | **Use case** | The **official source of truth** for whether an exact package version has a known vulnerability or is **malware** (e.g. `chalk@5.6.1` → `MAL-2025-46969`). Powers Package test and the "Your packages" reports. |
 | **Endpoints** | `POST https://api.osv.dev/v1/querybatch` — which vulnerability IDs affect each package version<br>`GET https://api.osv.dev/v1/vulns/{id}` — full details of one record |
 | **Cost / limits** | free |
-| **Code** | `Frontend/src/lib/sources.js` → `osvQueryBatch()`, `osvVuln()`, `normalizeOsv()`; `Frontend/src/lib/packages.js` → `runPackageTest()` |
+| **Code** | `backend/src/scan.js` → `osvBatch()` (chunks of 500), `osvVuln()`, `normalizeOsv()`; called by `POST /api/scan`, the watcher and `npm run selfscan` |
 
-**Request (querybatch):** `{ "queries": [ { "package": { "name": "lodash", "ecosystem": "npm" | "PyPI" }, "version": "4.17.20" } ] }`
+**Request (querybatch):** `{ "queries": [ { "package": { "name": "lodash", "ecosystem": "npm" | "PyPI" | "Go" | "crates.io" | "Maven" | "GitHub Actions" }, "version": "4.17.20" } ] }`
 
 **Fields we read**
 - querybatch: `results[].vulns[].id`
-- vulns/{id}: `id`, `summary`, `details`, `aliases`, `published`, `references[].url`, `database_specific.severity`, `affected[].package.name`, `affected[].ranges[].type`, `affected[].ranges[].events[].fixed`
+- vulns/{id}: `id`, `summary`, `details`, `aliases`, `published`, `references[].url`, `database_specific.severity`, `severity[]` (CVSS v3 vector → we compute the 0–10 base score), `affected[].package.name`, `affected[].ranges[].type`, `affected[].ranges[].events[].fixed`
 
 **Notes**
 - `MAL-…` IDs are malware reports → shown as ☠ Malware, severity critical.
@@ -278,8 +278,8 @@ Called directly from the browser (`Frontend/src/lib/sources.js`). No keys. Respo
 |---|---|
 | **Use case** | **Official, reviewed advisories** — the latest ones for npm/PyPI (Reports › Official sources) and ones for a searched package (News). Highlights advisories that hit the user's packages. |
 | **Endpoint** | `GET https://api.github.com/advisories` |
-| **Cost / limits** | free, **60 requests/hour per IP** without a token |
-| **Code** | `Frontend/src/lib/sources.js` → `githubAdvisories()`; used in `Frontend/src/lib/news.js` and `Frontend/src/Pages/dashboard/Reports.jsx` |
+| **Cost / limits** | free, **60 requests/hour per IP** without a token; set `GITHUB_TOKEN` in `backend/.env` (no scopes needed) for 5,000/hour |
+| **Code** | proxied by `GET /api/advisories` (`backend/src/server.js` → `githubAdvisories()`); used via `Frontend/src/lib/sources.js` in News and Reports |
 
 **Parameters we send:** `per_page`, `sort=published`, `direction=desc`, and optionally `ecosystem` (`npm` / `pip`), `affects` (package name), `severity`.
 
@@ -291,21 +291,36 @@ Called directly from the browser (`Frontend/src/lib/sources.js`). No keys. Respo
 
 | | |
 |---|---|
-| **Use case** | Find the **latest version** of an npm package — to test packages listed without a version, and to flag outdated ones. |
-| **Endpoint** | `GET https://registry.npmjs.org/{name}/latest` (scoped names: `@scope%2Fname`) |
+| **Use case** | Latest version; **resolving ranges** (`^5.6.0` → the version npm installs today); and **registry signals** — early signs of a hijack before any database lists it (see below). Also checks AI-suggested names exist. |
+| **Endpoints** | `GET https://registry.npmjs.org/{name}` (full packument; scoped: `@scope%2Fname`) · `GET https://registry.npmjs.org/{name}/latest` · `GET https://api.npmjs.org/downloads/point/last-week/{name}` (typosquat check only) |
 | **Cost / limits** | free |
-| **Code** | `Frontend/src/lib/sources.js` → `latestVersion()` |
-| **Fields we read** | `version` |
+| **Code** | `backend/src/registry.js` → `npmInfo()`, `resolveVersion()`, `registrySignals()`; `backend/src/verify.js` (AI fact checks) |
+| **Fields we read** | `dist-tags.latest`, `time[version]`, `versions[v]._npmUser` (name, email domain, `trustedPublisher`), `versions[v].scripts` (pre/install/postinstall), `versions[v].dist.attestations`, `versions[v].dist.unpackedSize`, `versions[v].deprecated`; `downloads` |
+
+**Registry signals** (`backend/src/registry.js`), checked for the installed version and for the latest release:
+
+| Signal | Severity | Meaning |
+|---|---|---|
+| `version-removed` | high | Installed version no longer on the registry (typical after a malicious release is pulled) |
+| `install-script-added` | high | This version runs code on install; the previous one didn't |
+| `new-publisher` | high (medium for big teams) | Published by an account that never published the package before. Ignored when the release moved to CI **trusted publishing** or the new account shares the old ones' company email domain |
+| `provenance-dropped` | high | Previous release had signed build provenance; this one doesn't |
+| `deprecated-security` | high | Deprecated with a security message |
+| `size-jump` | medium | More than 2× bigger and +100 KB versus the previous release on the same major line |
+| `very-new-release` | low (high next to another red flag) | Published in the last 72 hours |
+| `typosquat` | medium (high if it has <0.1% of the original's downloads) | One typo from a popular package |
+| `unpinned-action` | medium | GitHub Action used by tag instead of commit SHA |
+| `yanked` (PyPI) | medium/high | Release was yanked |
 
 ### 4.4 PyPI
 
 | | |
 |---|---|
-| **Use case** | Same as npm, for Python packages. |
+| **Use case** | Same as npm, for Python packages (latest version, signals: removed, yanked, size jump, new release, typosquat). |
 | **Endpoint** | `GET https://pypi.org/pypi/{name}/json` |
 | **Cost / limits** | free |
-| **Code** | `Frontend/src/lib/sources.js` → `latestVersion()` |
-| **Fields we read** | `info.version` |
+| **Code** | `backend/src/registry.js` → `pypiInfo()` |
+| **Fields we read** | `info.version`, `releases[v][].upload_time_iso_8601`, `.size`, `.yanked`, `.yanked_reason` |
 
 ### 4.5 Hacker News (Algolia)
 
@@ -322,6 +337,28 @@ Filler words are removed first, so a question like *"is axios safe to use in 202
 Default feed = 6 queries merged: `npm malware`, `npm compromised`, `pypi malicious`, `supply chain attack`, `zero-day exploit`, `CVE vulnerability`.
 
 **Fields we read:** `objectID`, `title`, `url`, `story_text` (HTML stripped safely with `DOMParser`), `created_at`, `points`, `num_comments`.
+
+### 4.6 FIRST EPSS
+
+| | |
+|---|---|
+| **Use case** | **Probability a CVE is exploited in the next 30 days** — part of each issue's priority and money-at-risk. |
+| **Endpoint** | `GET https://api.first.org/data/v1/epss?cve=CVE-…,CVE-…` (80 per call) |
+| **Cost / limits** | free; cached 12 h |
+| **Code** | `backend/src/enrich.js` → `epss()` |
+| **Fields we read** | `data[].cve`, `epss`, `percentile`, `date` |
+
+Best effort: some networks block `api.first.org`. After a failure it is skipped for 10 minutes, and the scan shows a note that priorities use CVSS and KEV only.
+
+### 4.7 CISA Known Exploited Vulnerabilities (KEV)
+
+| | |
+|---|---|
+| **Use case** | **"Exploited in the wild"** flag: a KEV CVE gets priority ≥ 85 and is pushed as an alert. |
+| **Endpoint** | `GET https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (~2 MB) |
+| **Cost / limits** | free; downloaded once per 12 h |
+| **Code** | `backend/src/enrich.js` → `kevCatalog()`, `kev()` |
+| **Fields we read** | `vulnerabilities[].cveID`, `dateAdded`, `dueDate`, `knownRansomwareCampaignUse`, `vulnerabilityName` |
 
 ---
 
@@ -352,6 +389,7 @@ OpenAI-compatible API, called **only from the backend** (`GROQ_API_KEY` in `back
 | `early-warning` | Reported compromised/vulnerable in community news, your version matches (or none stated), and **OSV has no record yet** — the core SentinalZero alert |
 | `confirmed` | Reported, and OSV already lists your version |
 | `unknown-version` | You use the package but no version is known — run a package test |
+| `single-source` | Would be an early warning, but only **one site** reports it and the registry shows no hard evidence — shown amber, not red (anti-panic rule: a red warning needs 2 independent sites or a registry signal such as a removed version, new install script, new publisher or dropped provenance) |
 | `other-version` | Reported only for versions you don't use |
 | `watch` | Not in your stack (shown as context only) |
 
@@ -385,15 +423,23 @@ The browser only talks to these (proxied by Vite at `/api` in development). Code
 
 | Route | Calls | Returns |
 |---|---|---|
-| `GET /api/health` | Account API (only with `?refresh=1`) | Key pool status: keys, active keys, credits used today, remaining per key (`…last4` labels) |
+| `GET /api/health` | — | `{ok: true}` only (public; used for health checks) |
+| `GET /api/status` | Account API (only with `?refresh=1`) | Key pool status: keys, active keys, credits used today, remaining per key (`…last4` labels) |
 | `GET /api/signals?q=&packages=a,b&ecosystem=npm\|pypi&freshness=d\|w\|m\|y&page=0..9&fresh=1` | Google Search, Google News Search, X Post Scraper | Community signals: source, title, snippet, url, time, publisher/author, engagement, credibility; `related` searches; `hasMore`; plus meta (queries used, credits, errors) |
 | `GET /api/evidence?url=` | Web Scraping API (or X Post Scraper for X links) | Page title, extracted package versions, advisory IDs, red flags, key excerpts |
 | `GET /api/ai/status` | Groq models list (once) | `{configured, model}` |
 | `POST /api/ai/filter` `{items, packages}` | Groq + npm/PyPI + OSV | Per-item AI verdicts and verified `suspects` (early warnings) |
 | `POST /api/ai/parse` `{text, ecosystem}` | Groq + npm/PyPI | Verified `packages` and `rejected` names |
 | `POST /api/ai/search` `{q, packages}` | Groq | Query `plan` for each source |
+| `POST /api/manifest` `{fileName, text}` | — | Every package in a lockfile/manifest, with `direct`, `dev`, `via`, ranges and warnings. Formats: package-lock.json (v1–v3), yarn.lock, pnpm-lock.yaml, package.json, requirements.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod, Cargo.lock, pom.xml, GitHub Actions workflows |
+| `POST /api/scan` `{packages, profile}` | npm, PyPI, OSV, EPSS, CISA KEV | Full package test: resolved versions, vulnerabilities (CVSS, EPSS, KEV), registry signals, priority 0–100, money at risk, compliance tags |
+| `GET /api/advisories?ecosystem=&severity=&affects=` | GitHub Advisories | Latest reviewed advisories (with `GITHUB_TOKEN` if set) |
+| `GET /api/watch` · `POST /api/watch` `{enabled, appName, packages, profile}` · `POST /api/watch/run` | (as `/api/scan`, plus the AI news scan every Nth run) | Background watcher settings and status; run now |
+| `GET /api/alerts` | — | Alert history (newest first) + `integrity` check of the hash chain |
 
-POST routes accept JSON only (`Content-Type: application/json`, max 256 KB), so other websites can't trigger them from a user's browser.
+POST routes accept JSON only (`Content-Type: application/json`; max 256 KB, 8 MB for `/api/manifest`, `/api/scan` and `/api/watch`), so other websites can't trigger them from a user's browser.
+
+**Protection** (`backend/src/security.js`): if `SZ_API_TOKEN` is set, every route except `/api/health` needs it (`X-SZ-Token` or `Authorization: Bearer`; the Vite proxy adds it from `Frontend/.env.local`). Requests with an `Origin` not in `ALLOWED_ORIGINS` get `403`; CORS preflights are refused. Rate limits per client: 120/min, and 20/min for routes that spend credits or fan out (scan, AI, signals, evidence, watch/run). The server refuses to listen on anything but 127.0.0.1 without a token. Every response carries `nosniff`, `DENY` framing, `no-referrer` and `no-store` headers.
 `/api/signals` also accepts `sq` / `nq` (Google / Google News query overrides from smart search).
 
 Errors: `400` bad input · `422` link can't be analyzed · `429` every key out of budget · `502/504` Scrapingdog failed / unreachable · `503` no key configured.
@@ -407,8 +453,6 @@ Listed in the project plan (README §7) but **not used by the code yet**:
 | API | Planned use |
 |---|---|
 | NVD (`services.nvd.nist.gov`) | CVSS scores and official CVE confirmation |
-| CISA KEV feed | "Exploited in the wild" flag |
-| FIRST EPSS | Probability of exploitation in the next 30 days |
 | Scrapingdog MCP server | Let the AI agents call Scrapingdog directly |
 
 Move a row into the sections above once the code calls it.

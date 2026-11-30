@@ -1,17 +1,20 @@
-// The user's workspace: app name, the packages they monitor, the latest package-test result,
-// and early-warning alerts from the AI news filter. Shared by every dashboard page, saved in localStorage.
+// The user's workspace: app name, the packages they monitor, the app's risk profile, the latest package-test
+// result, and early-warning alerts from the AI news filter. Shared by every dashboard page.
+// Saved in this browser's localStorage; "Forget my data" in the sidebar wipes it (and the backend watch list).
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { pkgKey, resultKey } from './packages'
 
 const KEY = 'sz.workspace.v1'
 
-// A fresh workspace: no packages until the user adds their own
-const EMPTY = { appName: 'My app', packages: [], scan: null, alerts: null }
+// A fresh workspace: no packages until the user adds their own.
+// profile: what the app handles + value at risk, used for priority and money-at-risk estimates
+const EMPTY = { appName: 'My app', packages: [], scan: null, alerts: null, profile: { handles: [], valueAtRisk: null, currency: 'INR' } }
 
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY))
     // older versions pre-filled a demo app ("VaultPay Wallet"); start clean instead
-    if (saved?.packages && saved.appName !== 'VaultPay Wallet') return { ...EMPTY, ...saved }
+    if (saved?.packages && saved.appName !== 'VaultPay Wallet') return { ...EMPTY, ...saved, profile: { ...EMPTY.profile, ...saved.profile } }
   } catch {
     /* corrupted storage: start empty */
   }
@@ -24,28 +27,35 @@ export function WorkspaceProvider({ children }) {
   const [ws, setWs] = useState(load)
 
   useEffect(() => {
-    localStorage.setItem(KEY, JSON.stringify(ws))
+    try {
+      localStorage.setItem(KEY, JSON.stringify(ws))
+    } catch {
+      // results for a very large lockfile can exceed the browser's storage quota: keep the list, not the result
+      localStorage.setItem(KEY, JSON.stringify({ ...ws, scan: null }))
+    }
   }, [ws])
 
   // setters never change identity, so pages can safely call them from effects
   const actions = useMemo(
     () => ({
       setAppName: (appName) => setWs((w) => ({ ...w, appName })),
-      // keep test results only for packages that are still in the list with the same version
+      // keep test results only for packages that are still in the list
       setPackages: (packages) =>
         setWs((w) => {
           if (!w.scan) return { ...w, packages }
-          const results = w.scan.results.filter((r) =>
-            packages.some(
-              (p) => p.name === r.name && p.ecosystem === r.ecosystem && (r.versionFrom === 'latest' ? !p.version : p.version === r.version),
-            ),
-          )
+          const keep = new Set(packages.map(pkgKey))
+          const results = w.scan.results.filter((r) => keep.has(resultKey(r)))
           return { ...w, packages, scan: results.length ? { ...w.scan, results } : null }
         }),
       setScan: (scan) => setWs((w) => ({ ...w, scan })),
+      setProfile: (profile) => setWs((w) => ({ ...w, profile: { ...w.profile, ...profile } })),
       // alerts: { scannedAt, suspects: [...], model } from the AI news filter
       setAlerts: (alerts) => setWs((w) => ({ ...w, alerts })),
-      reset: () => setWs({ ...EMPTY }),
+      // "Forget my data": wipe everything this browser stored
+      reset: () => {
+        localStorage.setItem(KEY, JSON.stringify(EMPTY))
+        setWs({ ...EMPTY })
+      },
     }),
     [],
   )

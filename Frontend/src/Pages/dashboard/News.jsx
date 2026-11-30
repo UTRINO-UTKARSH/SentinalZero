@@ -4,7 +4,7 @@ import EarlyWarnings from '../../components/EarlyWarnings'
 import { Button, Card, CredibilityBar, Empty, Icon, PageHeader, SeverityBadge, Spinner, Tag } from '../../components/ui'
 import { aiFilter, aiSearch, isQuestion, useAiStatus } from '../../lib/ai'
 import { AI_TYPE, analyzeSource, communitySignals, CREDIBILITY, fastSources, rankNews, relatedSearches } from '../../lib/news'
-import { timeAgo } from '../../lib/format'
+import { safeHref, timeAgo } from '../../lib/format'
 import { useWorkspace } from '../../lib/workspace'
 
 const SOURCES = ['All', 'GitHub', 'X', 'Reddit', 'News', 'Blog', 'Hacker News', 'GitHub Advisory']
@@ -24,7 +24,9 @@ const SOURCE_STYLE = {
 const TAG_TONE = { 'Supply chain': 'red', Attack: 'red', Exploit: 'red', Vulnerability: 'amber', Release: 'green' }
 
 export default function News() {
-  const { packages, alerts, setAlerts } = useWorkspace()
+  const { packages: allPackages, alerts, setAlerts, appName } = useWorkspace()
+  // news is matched against your direct npm / PyPI dependencies (a lockfile can list thousands of indirect ones)
+  const packages = useMemo(() => allPackages.filter((p) => p.direct !== false && (p.ecosystem === 'npm' || p.ecosystem === 'pypi')).slice(0, 300), [allPackages])
   const ai = useAiStatus()
   // the search lives in the URL (?q=…&page=2): shareable, Back works, the sidebar search can link here
   const [params, setParams] = useSearchParams()
@@ -96,7 +98,7 @@ export default function News() {
     if (!ai?.configured || loadingFast || loadingCommunity) return
     let alive = true
     const items = [...preRanked.confident, ...preRanked.low].filter((i) => !i.official && i.live && i.confidence >= 0.3).slice(0, 15)
-    aiFilter(items, packages).then(
+    aiFilter(items, packages, appName).then(
       (r) => {
         if (!alive) return
         // rate limit reached part-way: show what was checked; the rest is checked on the next refresh
@@ -110,7 +112,7 @@ export default function News() {
     return () => {
       alive = false
     }
-  }, [ai?.configured, loadingFast, loadingCommunity, preRanked, packages, key, query, page, setAlerts])
+  }, [ai?.configured, loadingFast, loadingCommunity, preRanked, packages, appName, key, query, page, setAlerts])
 
   const ranked = useMemo(() => (verdicts ? rankNews(raw, { query: rankQuery, packages, sort, ai: verdicts }) : preRanked), [verdicts, raw, rankQuery, packages, sort, preRanked])
   const all = useMemo(() => [...ranked.confident, ...ranked.low], [ranked])
@@ -663,7 +665,7 @@ function NewsItem({ item }) {
             </span>
           </div>
 
-          <a href={item.url} target="_blank" rel="noreferrer noopener" className="mt-1 block font-semibold leading-snug text-white hover:text-red-300">
+          <a href={safeHref(item.url)} target="_blank" rel="noreferrer noopener" className="mt-1 block font-semibold leading-snug text-white hover:text-red-300">
             {item.title}
             <Icon name="external" className="ml-1.5 inline h-3.5 w-3.5 opacity-0 transition group-hover:opacity-60" />
           </a>
@@ -685,7 +687,7 @@ function NewsItem({ item }) {
             {item.alsoOn?.length > 0 && <span className="text-[11px] text-zinc-500">also on {item.alsoOn.join(', ')}</span>}
             <span className="ml-auto flex items-center gap-4">
               {item.discussion && item.discussion !== item.url && (
-                <a href={item.discussion} target="_blank" rel="noreferrer noopener" className="text-xs text-zinc-500 hover:text-white">
+                <a href={safeHref(item.discussion)} target="_blank" rel="noreferrer noopener" className="text-xs text-zinc-500 hover:text-white">
                   Discussion →
                 </a>
               )}
