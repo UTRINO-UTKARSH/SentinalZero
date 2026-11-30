@@ -236,8 +236,7 @@ The Scrapingdog key stays on the server (`backend/.env`). The browser only calls
 | **Google News Search API** | `GET https://api.scrapingdog.com/google_news` | 5 | `backend/src/signals.js` → `GET /api/signals` | Security **news and blog** coverage for the same search. |
 | **X Post Scraper API** | `GET https://api.scrapingdog.com/x/post` | 5 | `backend/src/signals.js`, `backend/src/evidence.js` | Likes, views, author and follower count for X posts found by search, used for the **credibility** score. Also reads a post when it's analyzed. |
 | **Web Scraping API** | `GET https://api.scrapingdog.com/scrape` (`dynamic=false`) | 1 | `backend/src/evidence.js` → `GET /api/evidence` | **Analyze source** button: fetches a GitHub issue, Reddit thread or blog post and extracts `package@version` mentions, CVE/GHSA/MAL IDs and red-flag terms. |
-| **Account API** | `GET https://api.scrapingdog.com/account` | free | `backend/src/scrapingdog.js` (`refreshAccounts`) | Checks each key's remaining credits at startup, every `SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES`, and on `/api/health?refresh=1`. |
- 
+
 Scrapingdog has no Reddit API and no X *search* API, so Reddit and X posts are found through Google Search with `site:` filters.
  
 **Multiple API keys:** put several keys in `SCRAPINGDOG_API_KEYS` (comma-separated) in `backend/.env`.
