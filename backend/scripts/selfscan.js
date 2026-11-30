@@ -28,7 +28,7 @@ for (const file of targets) {
     (r) => r.vulns.some((v) => v.malicious || v.kev || v.severity === 'critical') || r.signals.some((x) => x.severity === 'high' && !x.upcoming && x.id !== 'very-new-release'),
   )
   if (blocking.length) failed = true
-  report.push({ file: relative(root, file), format, summary: s, blocking: blocking.map((r) => `${r.name}@${r.version}`), warnings: [...warnings, ...scan.warnings] })
+  report.push({ file: relative(root, file), format, summary: s, blocking: blocking.map((r) => `${r.name}@${r.version ?? r.ref ?? "?"}`), warnings: [...warnings, ...scan.warnings] })
   if (asJson) continue
 
   console.log(`\n${relative(root, file)}  (${format})`)
@@ -37,7 +37,7 @@ for (const file of targets) {
     const top = r.vulns[0]
     const sig = r.signals.find((x) => x.severity !== 'low')
     const what = top ? `${top.malicious ? 'MALWARE' : top.severity.toUpperCase()} ${top.id}${top.kev ? ' [KEV]' : ''}${top.fixed ? ` → fix ${top.fixed}` : ''}` : sig ? `${sig.severity.toUpperCase()} signal: ${sig.title}` : ''
-    console.log(`  [${String(r.priority).padStart(3)}] ${r.name}@${r.version}${r.direct === false ? ' (indirect)' : ''}  ${what}`)
+    console.log(`  [${String(r.priority).padStart(3)}] ${r.name}@${r.version ?? r.ref ?? "?"}${r.direct === false ? ' (indirect)' : ''}  ${what}`)
   }
   for (const w of [...warnings, ...scan.warnings]) console.log(`  note: ${w}`)
 }

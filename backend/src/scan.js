@@ -9,6 +9,7 @@ import { assess, cleanProfile, totals } from './risk.js'
 import { cvss3Score, epss, epssAvailable, kev, severityFromScore } from './enrich.js'
 import { ECOSYSTEMS, MAX_PACKAGES, OSV_ECOSYSTEM } from './lockfiles.js'
 import { bySignalSeverity, registrySignals, resolveVersion } from './registry.js'
+import { compare, parse } from './semver.js'
 import { mapLimit } from './verify.js'
 
 const NAME_OK = /^[@\w][\w.@/:+-]{0,213}$/
@@ -51,7 +52,11 @@ async function osvBatch(pkgs, fetchImpl) {
     const res = await fetchImpl('https://api.osv.dev/v1/querybatch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ queries: chunk.map((p) => ({ package: { name: p.name, ecosystem: OSV_ECOSYSTEM[p.ecosystem] }, version: p.version })) }),
+      // GitHub Actions: OSV's version lookup doesn't evaluate ranges for this ecosystem (it missed the
+      // compromised tj-actions/changed-files 45.0.7), so ask for every advisory and check ranges ourselves
+      body: JSON.stringify({
+        queries: chunk.map((p) => ({ package: { name: p.name, ecosystem: OSV_ECOSYSTEM[p.ecosystem] }, ...(p.ecosystem === 'actions' ? {} : { version: p.version }) })),
+      }),
       signal: AbortSignal.timeout(30_000),
     })
     if (!res.ok) throw new Error(`OSV responded ${res.status}`)
@@ -103,6 +108,33 @@ export function normalizeOsv(v, pkgName) {
     url: `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}`,
     references: (v.references ?? []).map((r) => safeUrl(r.url)).filter(Boolean).slice(0, 5),
   }
+}
+
+// Does an OSV record affect name@version? Evaluates the record's explicit version list and its
+// SEMVER / ECOSYSTEM ranges (introduced / fixed / last_affected). Unparseable versions count as affected.
+export function osvAffects(v, name, version) {
+  const target = parse(String(version ?? '').replace(/^v/, ''))
+  for (const a of v?.affected ?? []) {
+    if (a.package?.name && a.package.name.toLowerCase() !== name.toLowerCase()) continue
+    if ((a.versions ?? []).some((x) => x.replace(/^v/, '') === version)) return true
+    for (const r of a.ranges ?? []) {
+      if (r.type === 'GIT') continue
+      if (!target) return true
+      let start = null
+      for (const e of r.events ?? []) {
+        if (e.introduced !== undefined) start = e.introduced === '0' ? parse('0.0.0') : parse(e.introduced.replace(/^v/, ''))
+        const end = e.fixed ?? e.last_affected
+        if (end !== undefined && start) {
+          const ev = parse(end.replace(/^v/, ''))
+          const inside = compare(target, start) >= 0 && (!ev || (e.fixed !== undefined ? compare(target, ev) < 0 : compare(target, ev) <= 0))
+          if (inside) return true
+          start = null
+        }
+      }
+      if (start && compare(target, start) >= 0) return true // introduced with no fix yet
+    }
+  }
+  return false
 }
 
 const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, unknown: 4, none: 5 }
@@ -170,7 +202,8 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
       }
     }),
   )
-  const vulnsOf = new Map(testable.map((p, i) => [p, dedupeAliases(idLists[i].map((id) => normalizeOsv(details[id], p.name)))]))
+  const relevant = (p, id) => p.ecosystem !== 'actions' || osvAffects(details[id], p.name, p.version)
+  const vulnsOf = new Map(testable.map((p, i) => [p, dedupeAliases(idLists[i].filter((id) => relevant(p, id)).map((id) => normalizeOsv(details[id], p.name)))]))
 
   // 3. EPSS + KEV for every CVE we found
   const cves = [...new Set([...vulnsOf.values()].flat().flatMap((v) => [v.id, ...v.aliases]).filter((x) => /^CVE-/.test(x)))]

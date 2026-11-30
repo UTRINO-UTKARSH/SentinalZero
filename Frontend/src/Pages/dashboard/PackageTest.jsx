@@ -21,6 +21,7 @@ export default function PackageTest() {
   const [dragging, setDragging] = useState(false)
   const [parsing, setParsing] = useState(false)
   const [scanning, setScanning] = useState(false)
+  const [uploading, setUploading] = useState(null) // file name while the backend parses it
   const [view, setView] = useState('attention')
   const [shown, setShown] = useState(PAGE)
   const fileInput = useRef(null)
@@ -88,9 +89,16 @@ export default function PackageTest() {
   }
 
   async function handleFile(file) {
-    if (file.size > 8 * 1024 * 1024) return setMessage({ tone: 'warn', text: `${file.name} is larger than 8 MB.` })
+    setMessage(null)
+    if (file.size > 4 * 1024 * 1024) return setMessage({ tone: 'warn', text: `${file.name} is larger than 4 MB (the hosting limit). Upload the lockfile of one app at a time.` })
+    let content
     try {
-      const content = await file.text()
+      content = await file.text()
+    } catch {
+      return setMessage({ tone: 'warn', text: `Couldn't open ${file.name}.` })
+    }
+    setUploading(file.name)
+    try {
       const r = await parseFile(file.name, content)
       addPackages(r.packages, { replace: true, label: `${file.name} (${r.format})`, warnings: r.warnings })
       if (/package(-lock)?\.json$/i.test(file.name)) {
@@ -102,7 +110,23 @@ export default function PackageTest() {
         }
       }
     } catch (e) {
-      setMessage({ tone: 'warn', text: `Couldn't read ${file.name}: ${e.message}` })
+      // Not a known dependency file (e.g. notes.txt, deps.txt): if it reads as a plain list
+      // ("chalk@5.6.1", "requests==2.31.0"), use it; otherwise put it in the box for "Extract with AI".
+      const lines = content.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'))
+      const list = e.status === 400 && content.length < 200_000 ? parsePackages(content, { ecosystem }) : []
+      if (list.length && list.length >= lines.length * 0.6) {
+        addPackages(list, { replace: true, label: `${file.name} (plain list)` })
+      } else if (e.status === 400 && content.length < 20_000) {
+        setText(content)
+        setMessage({
+          tone: 'warn',
+          text: `${file.name} isn't a dependency file I recognise, so I put its text in the box below. ${ai?.configured ? 'Click "✦ Extract with AI" to pull the packages out of it.' : 'Edit it to one package per line, then click Add.'}`,
+        })
+      } else {
+        setMessage({ tone: 'warn', text: `Couldn't read ${file.name}: ${e.message}` })
+      }
+    } finally {
+      setUploading(null)
     }
   }
 
@@ -212,7 +236,7 @@ export default function PackageTest() {
               </div>
               <input
                 ref={fileInput}
-                type="file"
+                type='file'
                 accept={ACCEPT}
                 className="hidden"
                 onChange={(e) => {
@@ -222,6 +246,17 @@ export default function PackageTest() {
                 }}
               />
             </div>
+
+            {/* upload result, right where the user is looking (the page-level message is far above) */}
+            {uploading ? (
+              <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400">
+                <Spinner className="h-3 w-3" /> Reading {uploading}… (the first request can take up to a minute while the server wakes up)
+              </div>
+            ) : (
+              message && (
+                <div className={`mt-2 rounded-lg px-3 py-2 text-xs ${message.tone === 'ok' ? 'bg-emerald-500/10 text-emerald-200' : 'bg-amber-400/10 text-amber-200'}`}>{message.text}</div>
+              )
+            )}
 
             <div className="my-4 flex items-center gap-3 text-[11px] uppercase tracking-widest text-zinc-600">
               <span className="h-px flex-1 bg-white/10" /> or paste <span className="h-px flex-1 bg-white/10" />

@@ -38,6 +38,16 @@ describe('parsePackages (pasted lists)', () => {
     expect(by.django).toMatchObject({ version: null, range: '>=3.2', ecosystem: 'pypi' })
     expect(by.express).toMatchObject({ version: null, range: null })
   })
+  test('upload fallback: a plain list file parses, chat text does not (it goes to "Extract with AI")', async () => {
+    const { readFileSync } = await import('node:fs')
+    const share = (text) => {
+      const lines = text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'))
+      return parsePackages(text).length / lines.length
+    }
+    expect(share('chalk@5.6.1\nlodash 4.17.20\nrequests==2.31.0\n')).toBeGreaterThanOrEqual(0.6)
+    expect(share(readFileSync(new URL('../../test-data/messy-paste.txt', import.meta.url), 'utf8'))).toBeLessThan(0.6)
+  })
+
   test('a result matches its package even when the version was resolved from a range', () => {
     const p = { name: 'lodash', version: null, range: '^4.17.0', ecosystem: 'npm' }
     const r = { ...p, version: '4.17.21', requestedVersion: null }

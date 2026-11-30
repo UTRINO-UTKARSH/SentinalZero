@@ -205,6 +205,18 @@ test('runScan: lockfile + range + registry signals + OSV + EPSS, sorted by prior
   assert.ok(scan.results[0].priority >= scan.results[1].priority)
 })
 
+test('osvAffects evaluates OSV ranges (needed for GitHub Actions, where OSV version lookup misses)', async () => {
+  const { osvAffects } = await import('../src/scan.js')
+  const rec = { affected: [{ package: { name: 'tj-actions/changed-files' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '46.0.1' }] }] }] }
+  assert.equal(osvAffects(rec, 'tj-actions/changed-files', '45.0.7'), true)
+  assert.equal(osvAffects(rec, 'tj-actions/changed-files', '46.0.1'), false)
+  const two = { affected: [{ package: { name: 'x' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '1.0.0' }, { last_affected: '1.2.0' }, { introduced: '2.0.0' }] }] }] }
+  assert.equal(osvAffects(two, 'x', '1.2.0'), true)
+  assert.equal(osvAffects(two, 'x', '1.5.0'), false)
+  assert.equal(osvAffects(two, 'x', '2.3.0'), true) // introduced, never fixed
+  assert.equal(osvAffects(two, 'other', '1.1.0'), false)
+})
+
 /* ---------------- #13 alert history ---------------- */
 
 test('alert history is hash-chained: tampering is detected, duplicates are not re-added', () => {

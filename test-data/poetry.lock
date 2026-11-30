@@ -1,0 +1,31 @@
+# Test file for SentinalZero: known-vulnerable Python versions.
+
+[[package]]
+name = "requests"
+version = "2.25.1"
+description = "Python HTTP for Humans."
+optional = false
+
+[[package]]
+name = "jinja2"
+version = "2.11.2"
+description = "A very fast and expressive template engine."
+optional = false
+
+[[package]]
+name = "cryptography"
+version = "3.3.1"
+description = "cryptography is a package which provides cryptographic recipes and primitives."
+optional = false
+
+[[package]]
+name = "flask"
+version = "2.2.0"
+description = "A simple framework for building complex web applications."
+optional = false
+
+[[package]]
+name = "numpy"
+version = "1.26.4"
+description = "Fundamental package for array computing in Python"
+optional = false

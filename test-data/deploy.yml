@@ -1,0 +1,14 @@
+# Test file for SentinalZero: a GitHub Actions workflow.
+# tj-actions/changed-files 45.0.7 was compromised in March 2025; tags are not pinned to commit SHAs.
+name: Deploy
+on: [push]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: tj-actions/changed-files@v45.0.7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci && npm run build
