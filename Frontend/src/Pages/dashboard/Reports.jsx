@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import ThreatDetail from '../../components/ThreatDetail'
-import { Button, Card, Empty, Icon, PageHeader, SeverityBadge, Spinner, Stat, Tag, Verdict } from '../../components/ui'
-import { getThreats } from '../../lib/api'
-import { inrRange, timeAgo } from '../../lib/format'
+import EarlyWarningsPanel from '../../components/EarlyWarnings'
+import { ALERT_STATUSES, scanForEarlyWarnings, useAiStatus } from '../../lib/ai'
+import { Button, Empty, Icon, PageHeader, SeverityBadge, Spinner, Stat, Tag } from '../../components/ui'
+import { timeAgo } from '../../lib/format'
 import { bySeverity, pkgKey } from '../../lib/packages'
 import { githubAdvisories } from '../../lib/sources'
 import { useWorkspace } from '../../lib/workspace'
@@ -20,7 +20,7 @@ export default function Reports() {
     <>
       <PageHeader
         title="Vulnerability reports"
-        subtitle="Issues affecting the packages you use, SentinalZero's evidence-backed early warnings, and the latest advisories from official sources."
+        subtitle="Issues affecting the packages you use, early warnings from community news (before official databases list them), and the latest official advisories."
       />
       <div className="mb-6 flex gap-1 rounded-full border border-white/[0.07] bg-zinc-900/60 p-1 sm:w-fit">
         {TABS.map((t) => (
@@ -35,7 +35,12 @@ export default function Reports() {
           </button>
         ))}
       </div>
-      {tab === 'mine' && <MyPackages />}
+      {tab === 'mine' && (
+        <>
+          <MineEarlyWarnings />
+          <MyPackages />
+        </>
+      )}
       {tab === 'early' && <EarlyWarnings />}
       {tab === 'official' && <Official />}
     </>
@@ -52,6 +57,18 @@ function fixCommand(r, v) {
   const target = v.fixed ?? (r.latest && r.latest !== r.version ? r.latest : null)
   if (!target) return null
   return r.ecosystem === 'pypi' ? `pip install "${r.name}==${target}"` : `npm install ${r.name}@${target} --save-exact`
+}
+
+// ① early warnings (reported in community news, not yet confirmed by OSV) come before the OSV results
+function MineEarlyWarnings() {
+  const { alerts } = useWorkspace()
+  const ai = useAiStatus()
+  if (!(alerts?.suspects ?? []).some((s) => s.inStack && ALERT_STATUSES.has(s.status))) return null
+  return (
+    <div className="mb-6">
+      <EarlyWarningsPanel alerts={alerts} ai={ai} title="Early warnings — not yet in official databases" />
+    </div>
+  )
 }
 
 function MyPackages() {
@@ -194,52 +211,63 @@ function Info({ label, value, tone }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Early warnings: SentinalZero's agent investigations (demo scenario) */
+/* Early warnings: live AI scan of community news for the user's stack */
 /* ------------------------------------------------------------------ */
 
 function EarlyWarnings() {
-  const { packages } = useWorkspace()
-  const [threats, setThreats] = useState([])
-  const [selectedId, setSelectedId] = useState(null)
+  const ws = useWorkspace()
+  const ai = useAiStatus()
+  const [scanning, setScanning] = useState(false)
+  const [error, setError] = useState(null)
 
-  useEffect(() => {
-    const deps = Object.fromEntries(packages.filter((p) => p.version).map((p) => [p.name, p.version]))
-    getThreats(deps).then(setThreats)
-  }, [packages])
+  async function scan() {
+    setScanning(true)
+    setError(null)
+    try {
+      ws.setAlerts(await scanForEarlyWarnings(ws.packages))
+    } catch (e) {
+      setError(e.message)
+    }
+    setScanning(false)
+  }
 
-  const selected = threats.find((t) => t.id === selectedId) ?? threats[0]
+  if (!ws.packages.length)
+    return (
+      <Empty icon="⚠" title="No packages to watch yet">
+        Add your packages in Package test, then scan the news for early warnings.
+        <div className="mt-4">
+          <Link to="../packages" className="inline-flex rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500">
+            Go to Package test
+          </Link>
+        </div>
+      </Empty>
+    )
 
+  const watch = (ws.alerts?.suspects ?? []).filter((s) => !s.inStack)
   return (
-    <>
-      <div className="mb-6 rounded-xl border border-sky-500/20 bg-sky-500/5 px-4 py-2.5 text-sm text-sky-200">
-        Demo investigations: the agents' replay of the Sept 2025 chalk/debug hijack and other cases. Money-at-risk and timing are illustrative.
-      </div>
-      <div className="grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
-        <Card title="Investigations" pad={false}>
-          <ul className="divide-y divide-white/[0.05]">
-            {threats.map((t) => (
-              <li key={t.id}>
-                <button
-                  onClick={() => setSelectedId(t.id)}
-                  className={`w-full p-4 text-left transition ${selected?.id === t.id ? 'bg-red-600/10' : 'hover:bg-white/[0.03]'} ${t.exposed ? '' : 'opacity-50'}`}
-                >
-                  <div className="flex items-center gap-2">
-                    <SeverityBadge level={t.severity} />
-                    <span className="ml-auto text-sm font-semibold text-zinc-200">{inrRange(t.moneyAtRisk)}</span>
-                  </div>
-                  <div className="mt-1.5 text-sm font-medium text-white">{t.title}</div>
-                  <div className="mt-1 flex items-center justify-between text-xs text-zinc-500">
-                    <span>{t.exposed ? `In ${t.service}` : 'Not in your stack'}</span>
-                    <Verdict value={t.verdict} />
-                  </div>
-                </button>
+    <div className="space-y-6">
+      {error && <div className="rounded-xl border border-amber-400/30 bg-amber-400/5 px-4 py-2.5 text-sm text-amber-200">News scan failed: {error}</div>}
+      <EarlyWarningsPanel alerts={ws.alerts} ai={ai} onScan={scan} scanning={scanning} showOther title="Early warnings for your packages" />
+      {watch.length > 0 && (
+        <section className="rounded-2xl border border-white/[0.07] bg-zinc-900/40 p-5">
+          <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Other packages under attack (not in your stack)</h2>
+          <ul className="space-y-2">
+            {watch.map((s) => (
+              <li key={`${s.ecosystem}:${s.name}`} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-mono text-zinc-200">{s.name}</span>
+                {s.versions.length > 0 && <span className="font-mono text-xs text-red-300">{s.versions.join(', ')}</span>}
+                <span className="min-w-0 flex-1 truncate text-zinc-400">{s.summary}</span>
+                {s.sources[0] && (
+                  <a href={s.sources[0].url} target="_blank" rel="noreferrer noopener" className="text-xs text-red-400 hover:text-red-300">
+                    Source →
+                  </a>
+                )}
               </li>
             ))}
           </ul>
-        </Card>
-        <ThreatDetail threat={selected} />
-      </div>
-    </>
+        </section>
+      )}
+    </div>
   )
 }
 

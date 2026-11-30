@@ -3,7 +3,7 @@
 //
 //   fast (browser, ~1 s):   Hacker News + GitHub Advisories
 //   slow (backend, ~5-15 s): Scrapingdog — Google Search (GitHub/Reddit/X), Google News, X Post Scraper
-import { communitySamples } from '../data/news'
+import { apiGet } from './backend'
 import { githubAdvisories, hackerNews, keywords } from './sources'
 
 export const LOW_CONFIDENCE = 0.5
@@ -33,30 +33,9 @@ const looksLikePackage = (q) => /^@?[\w.-]+(\/[\w.-]+)?$/.test(q)
    Fetching
    ========================================================================= */
 
-async function apiGet(path) {
-  let res
-  try {
-    res = await fetch(path)
-  } catch {
-    throw new Error('SentinalZero backend is unreachable')
-  }
-  const isJson = res.headers.get('content-type')?.includes('application/json')
-  const body = isJson ? await res.json().catch(() => ({})) : {}
-  // Vite's dev proxy answers 502 (plain text) when nothing is listening on the backend port
-  if (!isJson && (res.status === 502 || res.status === 504))
-    throw new Error('SentinalZero backend is not running (start it: cd backend && npm run dev)')
-  if (!res.ok) throw Object.assign(new Error(body.error ?? `backend responded ${res.status}`), { meta: body.scrapingdog })
-  return body
-}
-
-function sampleSignals(query) {
-  if (!query) return communitySamples
-  const words = keywords(query)
-  return communitySamples.filter((s) => words.some((w) => `${s.title} ${s.snippet}`.toLowerCase().includes(w)))
-}
-
 // Scrapingdog via our backend. Returns { items, related, hasMore, meta, error, fallback }.
-export async function communitySignals(query, packages, { fresh = false, page = 0 } = {}) {
+// sq / nq: better Google / Google News queries from smart search (AI), when available
+export async function communitySignals(query, packages, { fresh = false, page = 0, sq, nq } = {}) {
   const pypi = packages.filter((p) => p.ecosystem === 'pypi').length
   const qs = new URLSearchParams({
     q: query,
@@ -65,18 +44,20 @@ export async function communitySignals(query, packages, { fresh = false, page = 
     page: String(page),
   })
   if (fresh) qs.set('fresh', '1')
+  if (sq) qs.set('sq', sq)
+  if (nq) qs.set('nq', nq)
   try {
     const { items, related = [], hasMore = false, meta } = await apiGet(`/api/signals?${qs}`)
-    // every Scrapingdog call failed (e.g. budget reached): keep the feed useful with samples
+    // every Scrapingdog call failed (e.g. budget reached): report it; the other sources still show
     if (!items.length && meta.errors?.length) throw Object.assign(new Error(meta.errors.join(' · ')), { meta })
     return { items, related, hasMore, meta, error: meta.errors?.length ? meta.errors.join(' · ') : null }
   } catch (e) {
     return {
-      items: page === 0 ? sampleSignals(query) : [],
+      items: [],
       related: [],
       hasMore: false,
       meta: e.meta ?? null,
-      error: `${e.message} — showing samples`,
+      error: e.message,
       fallback: true,
     }
   }
@@ -100,9 +81,10 @@ async function defaultHackerNews(page) {
 const ADVISORIES_PER_PAGE = 20
 
 // Hacker News + GitHub Advisories, straight from the browser. Returns { items, errors, hasMore }.
-export async function fastSources({ query = '', page = 0 }) {
+// advisoryPackage: the package smart search says the question is about (for GitHub's `affects` filter).
+export async function fastSources({ query = '', page = 0, advisoryPackage }) {
   const q = query.trim()
-  const single = q && looksLikePackage(q) // a package name (or single word) -> advisories for it
+  const single = advisoryPackage ?? (q && looksLikePackage(q) ? q : null) // a package name -> advisories for it
   const sources = [
     ['Hacker News', () => (q ? hackerNews(q, { page }) : defaultHackerNews(page))],
   ]
@@ -112,7 +94,7 @@ export async function fastSources({ query = '', page = 0 }) {
     sources.push([
       'GitHub Advisories',
       async () => {
-        const list = await githubAdvisories(single ? { affects: q, perPage: ADVISORIES_PER_PAGE, page } : { perPage: ADVISORIES_PER_PAGE, page })
+        const list = await githubAdvisories(single ? { affects: single, perPage: ADVISORIES_PER_PAGE, page } : { perPage: ADVISORIES_PER_PAGE, page })
         return {
           hasMore: list.length === ADVISORIES_PER_PAGE,
           items: list.map((a) => ({
@@ -266,17 +248,44 @@ function score(it, ctx) {
     s = Math.min(s, 0.3)
     reasons.push('contested by stronger sources')
   }
-  if (!it.live) {
-    s = Math.min(s, 0.45)
-    reasons.push('sample data, not live')
+  // 5. AI filter verdict (when Groq is configured)
+  const ai = ctx.ai?.get(it.id)
+  if (ai) {
+    if (ai.is_threat && ai.confidence >= 0.6) {
+      s += 0.12
+      reasons.push(`AI: ${AI_TYPE[ai.type] ?? 'security threat'} (${pct(ai.confidence)} sure)`)
+    } else if (!ai.is_threat && ai.confidence >= 0.7) {
+      s -= 0.2
+      reasons.push('AI: not a real threat')
+    }
   }
   return { confidence: Math.max(0, Math.min(1, s)), reasons }
 }
 
+export const AI_TYPE = {
+  compromised_release: 'compromised release',
+  malicious_package: 'malicious package',
+  vulnerability: 'vulnerability',
+  exploit: 'exploit',
+  typosquat: 'typosquat',
+  other: 'security issue',
+}
+
 // Returns { confident, low } — both scored; `low` holds everything under 50%.
-export function rankNews(rawItems, { query = '', packages = [], sort = 'relevance' } = {}) {
+// ai: Map(item id -> AI filter verdict), optional.
+export function rankNews(rawItems, { query = '', packages = [], sort = 'relevance', ai = null } = {}) {
   const q = query.trim().toLowerCase()
-  const items = dedupe(rawItems.map((it) => enrich(it, packages)))
+  const stackNames = new Map(packages.map((p) => [p.name.toLowerCase(), p.name]))
+  const items = dedupe(
+    rawItems.map((raw) => {
+      const it = enrich(raw, packages)
+      const verdict = ai?.get(it.id)
+      if (!verdict) return it
+      // packages the AI found in the text that are in your stack also count as "in your stack"
+      const extra = verdict.packages.map((p) => stackNames.get(p.name.toLowerCase())).filter(Boolean)
+      return { ...it, ai: verdict, matched: [...new Set([...it.matched, ...extra])] }
+    }),
+  )
 
   // which sources cite each advisory ID (for corroboration)
   const seen = new Map()
@@ -290,6 +299,7 @@ export function rankNews(rawItems, { query = '', packages = [], sort = 'relevanc
     terms: q ? keywords(q).filter((t) => t.length > 1) : [],
     pkgTerm: q && looksLikePackage(q) ? q : null,
     seen,
+    ai,
   }
   const scored = items.map((it) => ({ ...it, ...score(it, ctx) }))
   const ts = (t) => (t ? new Date(t).getTime() : 0)

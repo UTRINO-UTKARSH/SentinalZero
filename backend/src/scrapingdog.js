@@ -5,7 +5,10 @@
 //   - shared response cache + in-flight de-duplication, so the same search is never paid twice
 // Docs: https://www.scrapingdog.com/documentation/
 
+import { createHash } from 'node:crypto'
+
 const BASE = 'https://api.scrapingdog.com'
+const keyId = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16)
 
 // Credits per successful request (from Scrapingdog's docs)
 export const COST = {
@@ -194,6 +197,18 @@ export class Scrapingdog {
       }),
     )
     return this.stats()
+  }
+
+  // Daily usage per key, so the budget survives a restart. Keys are identified by a hash, never stored.
+  usageSnapshot() {
+    return Object.fromEntries(this.keys.map((k) => (this.#roll(k), [keyId(k.key), { day: k.day, used: k.used }])))
+  }
+
+  restoreUsage(snap) {
+    for (const k of this.keys) {
+      const s = snap?.[keyId(k.key)]
+      if (s && s.day === today() && Number.isFinite(s.used)) k.used = Math.max(k.used, s.used)
+    }
   }
 
   stats() {

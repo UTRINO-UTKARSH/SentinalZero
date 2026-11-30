@@ -119,6 +119,7 @@ function SidebarSearch() {
 function Sidebar() {
   const ws = useWorkspace()
   const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
+  const early = (ws.alerts?.suspects ?? []).filter((s) => s.inStack && s.status === 'early-warning').length
 
   return (
     <>
@@ -174,6 +175,11 @@ function Sidebar() {
                             {item.label}
                             {item.to === 'reports' && vulnerable > 0 && (
                               <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-bold text-white">{vulnerable}</span>
+                            )}
+                            {item.to === 'packages' && early > 0 && (
+                              <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-bold text-white" title="Early warnings from community news">
+                                ⚠ {early}
+                              </span>
                             )}
                           </span>
                           <span className="block text-[11px] text-zinc-500">{item.hint}</span>

@@ -1,68 +1,329 @@
-// SentinalZero API. Keeps the Scrapingdog key on the server; the frontend calls /api/*.
+// SentinalZero API. Keeps the Scrapingdog, Groq and GitHub keys on the server; the frontend calls /api/*.
 import { createServer } from 'node:http'
+import { buildSuspects, filterItems, parsePackagesAI, planSearch } from './ai.js'
+import { AlertLog, alertsFromSuspects } from './alerts.js'
 import { analyzeSource } from './evidence.js'
+import { Groq } from './groq.js'
+import { parseManifest } from './lockfiles.js'
+import { makeNotifier } from './notify.js'
+import { HANDLES } from './risk.js'
+import { runScan } from './scan.js'
 import { HttpError, parseKeys, Scrapingdog } from './scrapingdog.js'
+import { createGuard, isLoopback, SECURITY_HEADERS } from './security.js'
 import { getSignals } from './signals.js'
+import { Store } from './store.js'
+import { PKG_NAME, VERSION } from './verify.js'
+import { Watcher } from './watcher.js'
 
 const env = process.env
+const store = new Store()
 const sd = new Scrapingdog({
   apiKeys: parseKeys(env.SCRAPINGDOG_API_KEYS, env.SCRAPINGDOG_API_KEY),
   dailyCreditLimit: Number(env.SCRAPINGDOG_DAILY_CREDIT_LIMIT ?? 100),
   cacheMinutes: Number(env.SCRAPINGDOG_CACHE_MINUTES ?? 30),
 })
+sd.restoreUsage(store.read('usage.json', {})) // today's budget survives restarts
+const groq = new Groq({
+  apiKey: env.GROQ_API_KEY,
+  model: env.GROQ_MODEL,
+  maxPromptTokens: Number(env.GROQ_MAX_PROMPT_TOKENS ?? 500),
+  maxOutputTokens: Number(env.GROQ_MAX_OUTPUT_TOKENS ?? 500),
+  tokensPerMinute: env.GROQ_TOKENS_PER_MINUTE ? Number(env.GROQ_TOKENS_PER_MINUTE) : null,
+})
 const ACCOUNT_REFRESH_MIN = Number(env.SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES ?? 30)
 const MAX_X_ENRICH = Number(env.SCRAPINGDOG_MAX_X_ENRICH ?? 2)
+const SIGNAL_LIMIT = Number(env.SCAN_SIGNAL_LIMIT ?? 200)
 const PKG = /^@?[a-z0-9][\w.-]{0,213}(\/[\w.-]+)?$/i
+const MAX_BODY = 256 * 1024
+const MAX_FILE_BODY = 8 * 1024 * 1024 // lockfiles can be several MB
 
-const routes = {
+const HOST = env.HOST || '127.0.0.1'
+const TOKEN = env.SZ_API_TOKEN?.trim() || ''
+const guard = createGuard({
+  token: TOKEN,
+  allowedOrigins: (env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173').split(','),
+  trustProxy: env.TRUST_PROXY === '1',
+  limits: { default: { perMinute: Number(env.RATE_LIMIT_PER_MINUTE ?? 120) }, expensive: { perMinute: Number(env.EXPENSIVE_RATE_LIMIT_PER_MINUTE ?? 20) } },
+})
+
+const alertLog = new AlertLog(store)
+const notify = makeNotifier(env.ALERT_WEBHOOK_URL?.trim())
+
+const requireAI = () => {
+  if (!groq.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
+}
+
+// The user's stack for the AI routes: [{ name, version, ecosystem }]
+function stackFrom(list) {
+  return (Array.isArray(list) ? list : [])
+    .slice(0, 300)
+    .filter((p) => p && PKG_NAME.test(String(p.name)))
+    .map((p) => ({
+      name: String(p.name),
+      version: VERSION.test(String(p.version ?? '')) ? String(p.version) : null,
+      ecosystem: p.ecosystem === 'pypi' ? 'pypi' : 'npm',
+    }))
+}
+
+// Default news feed for the stack -> AI filter -> verified suspects (used by the watcher)
+async function newsScan(packages) {
+  const stack = stackFrom(packages.filter((p) => p.direct !== false && (p.ecosystem === 'npm' || p.ecosystem === 'pypi')))
+  const { items } = await getSignals(sd, { q: '', packages: stack.slice(0, 8).map((p) => p.name), ecosystem: 'npm', freshness: 'w', maxXEnrich: 0 })
+  const list = items.slice(0, 20)
+  const { results } = await filterItems(groq, list)
+  return buildSuspects(results, list, stack)
+}
+
+const watcher = new Watcher({
+  store,
+  alertLog,
+  notify,
+  runScan: (pkgs, opts) => runScan(pkgs, { ...opts, signalLimit: SIGNAL_LIMIT }),
+  newsScan: sd.configured && groq.configured ? newsScan : null,
+  intervalMinutes: Number(env.WATCH_INTERVAL_MINUTES ?? 60),
+  newsEvery: Number(env.WATCH_NEWS_EVERY ?? 6),
+})
+
+/* ---------------- GitHub Advisories (proxied: optional token, and the package list stays server-side) ---------------- */
+
+const ghCache = new Map()
+async function githubAdvisories(qs) {
+  const q = new URLSearchParams({ per_page: String(Math.min(Number(qs.get('perPage')) || 30, 100)), sort: 'published', direction: 'desc' })
+  const page = Math.min(Math.max(Number(qs.get('page')) || 0, 0), 9)
+  if (page > 0) q.set('page', String(page + 1))
+  const eco = { npm: 'npm', pypi: 'pip', go: 'go', cargo: 'rust', maven: 'maven', actions: 'actions' }[qs.get('ecosystem')]
+  if (eco) q.set('ecosystem', eco)
+  const affects = qs.get('affects')
+  if (affects && /^[@\w][\w.@/:-]{0,213}$/.test(affects)) q.set('affects', affects)
+  if (['critical', 'high', 'medium', 'low'].includes(qs.get('severity'))) q.set('severity', qs.get('severity'))
+  const url = `https://api.github.com/advisories?${q}`
+  const hit = ghCache.get(url)
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'SentinalZero' }
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`
+  let res
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) })
+  } catch {
+    throw new HttpError(504, 'GitHub unreachable')
+  }
+  if (!res.ok) throw new HttpError(502, `GitHub responded ${res.status}${res.status === 403 || res.status === 429 ? ' (rate limit — set GITHUB_TOKEN in backend/.env for 5,000 requests/hour)' : ''}`)
+  const data = (await res.json()).map((a) => ({
+    id: a.ghsa_id,
+    cve: a.cve_id,
+    title: a.summary,
+    severity: a.severity === 'moderate' ? 'medium' : a.severity,
+    cvss: a.cvss_severities?.cvss_v3?.score || a.cvss?.score || null,
+    malware: a.type === 'malware',
+    published: a.published_at,
+    url: /^https:\/\/github\.com\//.test(a.html_url ?? '') ? a.html_url : null,
+    packages: (a.vulnerabilities ?? []).map((v) => ({ name: v.package?.name, ecosystem: v.package?.ecosystem, range: v.vulnerable_version_range, fixed: v.first_patched_version })),
+  }))
+  ghCache.set(url, { at: Date.now(), data })
+  if (ghCache.size > 200) ghCache.delete(ghCache.keys().next().value)
+  return data
+}
+
+/* ---------------- routes ---------------- */
+
+// expensive: spends Scrapingdog credits / Groq tokens or fans out to many public APIs -> tighter rate limit
+const get = {
   // GET /api/health            (add ?refresh=1 to re-check each key's credits via the Account API)
-  '/api/health': async (qs) => ({ ok: true, scrapingdog: qs.get('refresh') ? await sd.refreshAccounts() : sd.stats() }),
+  '/api/health': async (qs) => ({
+    ok: true,
+    scrapingdog: qs.get('refresh') ? await sd.refreshAccounts() : sd.stats(),
+    ai: await aiStatus(),
+    auth: Boolean(TOKEN),
+  }),
 
-  // GET /api/signals?q=chalk&packages=chalk,debug&freshness=m
-  '/api/signals': async (qs) => {
-    if (!sd.configured) throw new HttpError(503, 'SCRAPINGDOG_API_KEY is not set on the server')
-    const q = (qs.get('q') ?? '').slice(0, 120)
-    const packages = (qs.get('packages') ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => PKG.test(s))
-      .slice(0, 8)
-    const freshness = qs.get('freshness') ?? 'm'
-    const ecosystem = qs.get('ecosystem') === 'pypi' ? 'pypi' : 'npm'
-    const fresh = qs.get('fresh') === '1' // Refresh button: bypass the cache (costs credits)
-    const page = Math.min(Math.max(Number.parseInt(qs.get('page') ?? '0', 10) || 0, 0), 9) // 0-based, max 10 pages
-    return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh, page })
+  // GET /api/signals?q=chalk&packages=chalk,debug&freshness=m  (+ sq / nq: query overrides from smart search)
+  '/api/signals': {
+    expensive: true,
+    fn: async (qs) => {
+      if (!sd.configured) throw new HttpError(503, 'SCRAPINGDOG_API_KEY is not set on the server')
+      const q = (qs.get('q') ?? '').slice(0, 120)
+      const packages = (qs.get('packages') ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => PKG.test(s))
+        .slice(0, 8)
+      const freshness = qs.get('freshness') ?? 'm'
+      const ecosystem = qs.get('ecosystem') === 'pypi' ? 'pypi' : 'npm'
+      const fresh = qs.get('fresh') === '1'
+      const page = Math.min(Math.max(Number.parseInt(qs.get('page') ?? '0', 10) || 0, 0), 9)
+      const overrides = { search: (qs.get('sq') ?? '').slice(0, 160), news: (qs.get('nq') ?? '').slice(0, 100) }
+      return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh, page, overrides })
+    },
   },
 
   // GET /api/evidence?url=https://github.com/...
-  '/api/evidence': async (qs) => {
-    const url = qs.get('url')
-    if (!url) throw new HttpError(400, 'Missing url')
-    return { ...(await analyzeSource(sd, url)), ...sd.stats() }
+  '/api/evidence': {
+    expensive: true,
+    fn: async (qs) => {
+      const url = qs.get('url')
+      if (!url) throw new HttpError(400, 'Missing url')
+      return { ...(await analyzeSource(sd, url)), ...sd.stats() }
+    },
+  },
+
+  // GET /api/advisories?ecosystem=npm&severity=high&affects=lodash
+  '/api/advisories': async (qs) => githubAdvisories(qs),
+  '/api/ai/status': async () => aiStatus(),
+  '/api/watch': async () => ({ ...watcher.status(), handles: HANDLES }),
+  // GET /api/alerts -> newest first + whether the hash chain is intact
+  '/api/alerts': async (qs) => ({ alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }),
+}
+
+const post = {
+  // POST /api/manifest { fileName, text } -> every package in the file (lockfiles include indirect dependencies)
+  '/api/manifest': {
+    maxBody: MAX_FILE_BODY,
+    fn: async (body) => {
+      try {
+        return parseManifest(String(body.fileName ?? ''), String(body.text ?? ''))
+      } catch (e) {
+        throw new HttpError(e.status ?? 400, e.message)
+      }
+    },
+  },
+
+  // POST /api/scan { packages, profile } -> full package test
+  '/api/scan': {
+    expensive: true,
+    maxBody: MAX_FILE_BODY,
+    fn: async (body) => runScan(body.packages, { profile: body.profile, signalLimit: SIGNAL_LIMIT }),
+  },
+
+  // POST /api/watch { enabled, appName, packages, profile } -> background monitoring settings
+  '/api/watch': { maxBody: MAX_FILE_BODY, fn: async (body) => ({ ...watcher.configure(body), handles: HANDLES }) },
+  // POST /api/watch/run -> run the watcher now (for testing, or right after changing packages)
+  '/api/watch/run': { expensive: true, fn: async () => ({ result: await watcher.run({ force: true }), ...watcher.status() }) },
+
+  // ① AI filter (connects News -> Package test). Early warnings are also written to the alert history.
+  '/api/ai/filter': {
+    expensive: true,
+    fn: async (body) => {
+      requireAI()
+      const items = (Array.isArray(body.items) ? body.items : []).filter((it) => it && it.id && it.title).slice(0, 40)
+      const stack = stackFrom(body.packages)
+      const { results, errors, skipped, model } = await filterItems(groq, items)
+      const suspects = await buildSuspects(results, items, stack)
+      const logged = alertsFromSuspects(suspects, 'news').map((a) => alertLog.add(a)).filter(Boolean)
+      if (logged.length) await notify(logged.map((e) => e.record), String(body.appName ?? 'your app').slice(0, 80))
+      return { results, suspects, model, errors, skipped }
+    },
+  },
+
+  // ② smart input parser
+  '/api/ai/parse': {
+    expensive: true,
+    fn: async (body) => {
+      requireAI()
+      return parsePackagesAI(groq, body.text, body.ecosystem === 'pypi' ? 'pypi' : 'npm')
+    },
+  },
+
+  // ③ smart search
+  '/api/ai/search': {
+    expensive: true,
+    fn: async (body) => {
+      requireAI()
+      return planSearch(groq, body.q, stackFrom(body.packages).map((p) => p.name))
+    },
   },
 }
 
+async function aiStatus() {
+  if (!groq.configured) return { configured: false }
+  try {
+    return { configured: true, model: await groq.model(), ...groq.stats() }
+  } catch (e) {
+    return { configured: true, error: e.message, ...groq.stats() }
+  }
+}
+
+function readJson(req, limit) {
+  return new Promise((resolve, reject) => {
+    // JSON only: browsers can't send a cross-site JSON POST without a CORS preflight, which we never allow
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return reject(new HttpError(415, 'Send JSON (Content-Type: application/json)'))
+    let size = 0
+    const chunks = []
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) {
+        reject(new HttpError(413, 'Request too large'))
+        req.destroy()
+      } else chunks.push(c)
+    })
+    req.on('end', () => {
+      try {
+        const v = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+        resolve(v && typeof v === 'object' ? v : {})
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+const route = (r) => (typeof r === 'function' ? { fn: r } : r)
+
 const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://localhost')
-  const send = (status, body) => {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  const send = (status, body, extra = {}) => {
+    if (res.headersSent) return
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...SECURITY_HEADERS, ...extra })
     res.end(JSON.stringify(body))
   }
-  const handler = routes[pathname]
-  if (!handler) return send(404, { error: 'Not found' })
-  if (req.method !== 'GET') return send(405, { error: 'Method not allowed' })
+  // No CORS: preflights are refused, so other websites can't call the API from a browser
+  if (req.method === 'OPTIONS') return send(403, { error: 'Cross-origin requests are not allowed' })
+  const table = req.method === 'GET' ? get : req.method === 'POST' ? post : null
+  if (!get[pathname] && !post[pathname]) return send(404, { error: 'Not found' })
+  if (!table?.[pathname]) return send(405, { error: 'Method not allowed' })
+  const r = route(table[pathname])
   try {
-    send(200, await handler(searchParams))
+    guard(req, pathname, { expensive: Boolean(r.expensive) })
+    const input = req.method === 'POST' ? await readJson(req, r.maxBody ?? MAX_BODY) : searchParams
+    send(200, await r.fn(input))
   } catch (e) {
-    const status = e instanceof HttpError ? e.status : 500
+    const status = e instanceof HttpError ? e.status : (e.status ?? 500)
     if (status === 500) console.error(e)
-    send(status, { error: status === 500 ? 'Internal error' : e.message, scrapingdog: sd.stats() })
+    send(status, { error: status === 500 ? 'Internal error' : e.message }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {})
   }
 })
 
+// Fail closed: never expose the API beyond this machine without a token
+if (!isLoopback(HOST) && !TOKEN) {
+  console.error(`Refusing to listen on ${HOST} without SZ_API_TOKEN: anyone on the network could spend your API credits. Set SZ_API_TOKEN in backend/.env.`)
+  process.exit(1)
+}
+
 const port = Number(env.PORT ?? 8787)
-server.listen(port, '127.0.0.1', async () => {
-  console.log(`SentinalZero API on http://localhost:${port}`)
+server.listen(port, HOST, async () => {
+  console.log(`SentinalZero API on http://${isLoopback(HOST) ? 'localhost' : HOST}:${port}${TOKEN ? ' (API token required)' : ''}`)
+
+  // Keys in a cloud-synced folder end up on OneDrive/Dropbox/iCloud servers
+  if (/onedrive|dropbox|icloud|google drive/i.test(process.cwd())) {
+    console.warn('! This project is inside a cloud-synced folder, so backend/.env (your API keys) is uploaded there too. Move the project out of OneDrive, or set the keys as user environment variables instead of .env.')
+  }
+
+  // persist today's Scrapingdog usage every 30 s
+  setInterval(() => store.write('usage.json', sd.usageSnapshot()), 30_000).unref()
+
+  const ai = await aiStatus()
+  if (!ai.configured) console.warn('AI: GROQ_API_KEY not set — AI filter, smart parser and smart search are off.')
+  else if (ai.error) console.warn(`AI: ${ai.error}`)
+  else console.log(`AI: Groq, model ${ai.model} (max ${groq.maxPromptTokens} tokens per prompt + ${groq.maxOutputTokens} out, one call at a time)`)
+
+  watcher.start()
+  const w = watcher.status()
+  console.log(
+    `Watcher: every ${w.intervalMinutes} min, ${w.enabled ? `${w.packages} packages` : 'off until you enable it in the dashboard'}; webhook ${w.webhook ?? 'not set (ALERT_WEBHOOK_URL)'}${w.news ? '; news scan on' : ''}`,
+  )
+  const integrity = alertLog.verify()
+  if (!integrity.ok) console.warn(`! Alert history failed its integrity check at record ${integrity.brokenAt}: ${integrity.reason}`)
+
   if (!sd.configured) {
     console.warn('No Scrapingdog key set: /api/signals and /api/evidence will return 503. Copy .env.example to .env and set SCRAPINGDOG_API_KEYS.')
     return

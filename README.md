@@ -238,6 +238,7 @@ flowchart LR
 | GitHub Advisory Database | GitHub | Official reviewed advisories | free (60/hour) |
 | npm registry / PyPI | npm / PSF | Latest versions | free |
 | Hacker News search | Algolia | Developer community discussion | free |
+| Chat Completions (LLM) | Groq | AI news filter (early warnings), smart input parser, smart search | per Groq plan |
 
 Scrapingdog is called only from the backend (the key stays in `backend/.env`); the public APIs are called from the browser.
 
@@ -260,7 +261,7 @@ npm install
 npm run dev               # http://localhost:5173 — /api is proxied to the backend
 ```
  
-If the backend isn't running or has no key, the News page still works with Hacker News and GitHub Advisories. It shows clearly labelled **sample** items in place of the Scrapingdog results.
+If the backend isn't running or has no key, the News page still works with Hacker News and GitHub Advisories. The Scrapingdog results (GitHub, X, Reddit, news, blogs) are simply missing until the backend runs with a key; there is no dummy data.
  
 ---
  

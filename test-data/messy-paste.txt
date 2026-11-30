@@ -1,0 +1,11 @@
+Hey team, quick update on the wallet backend. We're on React 18 with axios 0.21.1 for HTTP
+and ethers v6 for signing. Server side is express@4.17.1 + jsonwebtoken 8.5.1, config via dotenv.
+
+Build log:
+  npm WARN deprecated request@2.88.2: request has been deprecated
+  + lodash@4.17.20
+  + chalk@5.6.1
+  added 412 packages in 9.2s
+
+The ML service still runs requests==2.25.1 and PyYAML 5.3 (python 3.11 on ubuntu, apt installs curl and git).
+Also someone mentioned "super-safe-crypto-utils" but I don't think that's a real package.

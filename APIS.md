@@ -23,6 +23,7 @@ Keep this file updated whenever an API is added, removed or changed.
    - [4.3 npm registry](#43-npm-registry)
    - [4.4 PyPI](#44-pypi)
    - [4.5 Hacker News (Algolia)](#45-hacker-news-algolia)
+4b. [Groq AI](#4b-groq-ai-via-our-backend) — AI filter (early warnings), smart input parser, smart search
 5. [Other outbound requests](#5-other-outbound-requests)
 6. [Our backend routes](#6-our-backend-routes)
 7. [Planned, not yet called](#7-planned-not-yet-called)
@@ -43,8 +44,10 @@ Keep this file updated whenever an API is added, removed or changed.
 | 8 | npm registry | npm | Browser | Package test | free |
 | 9 | PyPI JSON API | PyPI | Browser | Package test | free |
 | 10 | Hacker News search | Algolia | Browser | News | free |
+| 11 | Chat Completions (LLM) | Groq | Backend | News (AI filter, smart search), Package test (AI parser, early warnings) | per Groq plan |
+| 12 | Models list | Groq | Backend | Picks the model at startup | free |
 
-**Why two places?** Scrapingdog needs a secret API key, so it is only ever called from our backend (`backend/`); the key never reaches the browser. All other APIs are public, CORS-enabled and keyless, so the browser calls them directly.
+**Why two places?** Scrapingdog and Groq need secret API keys, so they are only ever called from our backend (`backend/`); the keys never reach the browser. All other APIs are public, CORS-enabled and keyless, so the browser calls them directly (the backend also calls npm/PyPI/OSV to verify AI output).
 
 ---
 
@@ -66,6 +69,12 @@ Vulnerability ──┬─ OSV.dev               (Your packages tab — results 
 reports         └─ GitHub Advisory DB    (Official sources tab)
 
 Backend start ──── Scrapingdog Account API (remaining credits per key, every 30 min)
+              └─── Groq models list (pick a model)
+
+AI (Groq) ──────┬─ ① AI filter   News items → threats → verified with npm/PyPI + OSV → early warnings
+                │                 (News page automatically; Package test "Scan news for my packages")
+                ├─ ② AI parser   pasted text → packages → verified with npm/PyPI → Package test list
+                └─ ③ Smart search question → query per source (Google, Google News, HN, GitHub `affects`)
 ```
 
 ---
@@ -316,6 +325,44 @@ Default feed = 6 queries merged: `npm malware`, `npm compromised`, `pypi malicio
 
 ---
 
+## 4b. Groq AI (via our backend)
+
+Docs: <https://console.groq.com/docs> · Keys: <https://console.groq.com/keys>
+OpenAI-compatible API, called **only from the backend** (`GROQ_API_KEY` in `backend/.env`). If the key isn't set, every AI route answers `503` and the app works exactly as without AI.
+
+| | |
+|---|---|
+| **Endpoints** | `POST https://api.groq.com/openai/v1/chat/completions` (with `response_format: {type: "json_object"}`)<br>`GET https://api.groq.com/openai/v1/models` (pick a model) |
+| **Model** | `GROQ_MODEL` if set; otherwise the first available of: gpt-oss-20b, llama-3.1-8b-instant, other Llama/Qwen/Gemma chat models (speech, guard and TTS models are skipped) |
+| **Code** | `backend/src/groq.js` (client), `backend/src/ai.js` (features), `backend/src/verify.js` (fact checks) |
+| **Settings** | `temperature: 0`; JSON-only answers; identical prompts cached 24 h; **token limits:** each prompt ≤ ~500 tokens in + ≤ 500 out (`GROQ_MAX_PROMPT_TOKENS`, `GROQ_MAX_OUTPUT_TOKENS`), one call at a time, and a 60-second token budget learned from Groq's `x-ratelimit-*` headers — it waits for room instead of getting `429`, and gives up after 20 s with "AI is busy"; one retry on a `429` (honours `retry-after`); falls back to prompt-only JSON if a model rejects JSON mode |
+
+### The three AI features
+
+| Feature | Route | Input → LLM output | Then verified by |
+|---|---|---|---|
+| **① AI filter** (connects News → Package test) | `POST /api/ai/filter` | News items → per item `{is_threat, type, packages[{name, ecosystem, versions}], summary, confidence}` (2–4 items per prompt to stay under ~500 tokens, short ids, cached per item; if the rate limit is reached the rest is checked on the next refresh) | **npm/PyPI** (package must exist, else dropped) and **OSV** (is *your* version already listed?) |
+| **② Smart input parser** | `POST /api/ai/parse` | Any pasted text → `{packages[{name, version, ecosystem}]}` | **npm/PyPI**: name exists (case-corrected, e.g. React → react), version exists |
+| **③ Smart search** | `POST /api/ai/search` | A question + your package names → `{packages, topic, web_query, news_query, hn_query}` | Cleaned: no `site:` / `OR` / quotes; invalid names removed |
+
+**Early-warning statuses** (from ①, for packages in your stack):
+
+| Status | Meaning |
+|---|---|
+| `early-warning` | Reported compromised/vulnerable in community news, your version matches (or none stated), and **OSV has no record yet** — the core SentinalZero alert |
+| `confirmed` | Reported, and OSV already lists your version |
+| `unknown-version` | You use the package but no version is known — run a package test |
+| `other-version` | Reported only for versions you don't use |
+| `watch` | Not in your stack (shown as context only) |
+
+**Rules (enforced in code)**
+1. **The LLM suggests, the APIs confirm.** Names/versions are checked against npm/PyPI; "vulnerable or not" always comes from OSV, never from the model.
+2. **Untrusted input.** Scraped/pasted text is sent only as quoted data under a system prompt that says to ignore instructions inside it. The model has no tools and can't take actions.
+3. **Fixed JSON shape.** Every field is validated (enums, name/version formats, 0–1 confidence, length limits); invented IDs, unknown ecosystems and off-schema fields are dropped.
+4. **Cost control.** Only items ≥ 30% confidence are sent (max 15 on News, 20 for a scan), in small prompts of ~500 tokens, cached per item; long pastes for the parser are read in up to 8 pieces; smart search only runs for questions / 3+ word queries.
+
+---
+
 ## 5. Other outbound requests
 
 ### Google redirect resolution (not an API)
@@ -341,6 +388,13 @@ The browser only talks to these (proxied by Vite at `/api` in development). Code
 | `GET /api/health` | Account API (only with `?refresh=1`) | Key pool status: keys, active keys, credits used today, remaining per key (`…last4` labels) |
 | `GET /api/signals?q=&packages=a,b&ecosystem=npm\|pypi&freshness=d\|w\|m\|y&page=0..9&fresh=1` | Google Search, Google News Search, X Post Scraper | Community signals: source, title, snippet, url, time, publisher/author, engagement, credibility; `related` searches; `hasMore`; plus meta (queries used, credits, errors) |
 | `GET /api/evidence?url=` | Web Scraping API (or X Post Scraper for X links) | Page title, extracted package versions, advisory IDs, red flags, key excerpts |
+| `GET /api/ai/status` | Groq models list (once) | `{configured, model}` |
+| `POST /api/ai/filter` `{items, packages}` | Groq + npm/PyPI + OSV | Per-item AI verdicts and verified `suspects` (early warnings) |
+| `POST /api/ai/parse` `{text, ecosystem}` | Groq + npm/PyPI | Verified `packages` and `rejected` names |
+| `POST /api/ai/search` `{q, packages}` | Groq | Query `plan` for each source |
+
+POST routes accept JSON only (`Content-Type: application/json`, max 256 KB), so other websites can't trigger them from a user's browser.
+`/api/signals` also accepts `sq` / `nq` (Google / Google News query overrides from smart search).
 
 Errors: `400` bad input · `422` link can't be analyzed · `429` every key out of budget · `502/504` Scrapingdog failed / unreachable · `503` no key configured.
 

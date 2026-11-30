@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import EarlyWarnings from '../../components/EarlyWarnings'
 import { Button, Card, CredibilityBar, Empty, Icon, PageHeader, SeverityBadge, Spinner, Tag } from '../../components/ui'
-import { analyzeSource, communitySignals, CREDIBILITY, fastSources, rankNews, relatedSearches } from '../../lib/news'
+import { aiFilter, aiSearch, isQuestion, useAiStatus } from '../../lib/ai'
+import { AI_TYPE, analyzeSource, communitySignals, CREDIBILITY, fastSources, rankNews, relatedSearches } from '../../lib/news'
 import { timeAgo } from '../../lib/format'
 import { useWorkspace } from '../../lib/workspace'
 
@@ -22,11 +24,13 @@ const SOURCE_STYLE = {
 const TAG_TONE = { 'Supply chain': 'red', Attack: 'red', Exploit: 'red', Vulnerability: 'amber', Release: 'green' }
 
 export default function News() {
-  const { packages } = useWorkspace()
+  const { packages, alerts, setAlerts } = useWorkspace()
+  const ai = useAiStatus()
   // the search lives in the URL (?q=…&page=2): shareable, Back works, the sidebar search can link here
   const [params, setParams] = useSearchParams()
   const query = (params.get('q') ?? '').trim()
   const page = Math.min(Math.max(Number.parseInt(params.get('page') ?? '1', 10) || 1, 1), MAX_PAGES) - 1 // 0-based
+  const exact = params.get('exact') === '1' // user opted out of smart search for this query
 
   const [input, setInput] = useState(query)
   const [syncedQuery, setSyncedQuery] = useState(query)
@@ -41,14 +45,16 @@ export default function News() {
   const [mineOnly, setMineOnly] = useState(false)
   const [sort, setSort] = useState('relevance')
   const [showLow, setShowLow] = useState(false)
-  // results arrive in two parts: fast (HN + GitHub, ~1 s) and community (Scrapingdog, ~5-15 s)
-  const [data, setData] = useState({ key: null, fast: null, community: null })
+  // results arrive in parts: plan (smart search, ~1 s), fast (HN + GitHub, ~1 s), community (Scrapingdog, ~5-15 s)
+  const [data, setData] = useState({ key: null, plan: undefined, fast: null, community: null })
+  const [aiData, setAiData] = useState({ key: null, verdicts: null, error: null })
 
   const lastReload = useRef(0)
-  const key = `${query}|${page}|${reload}`
-  const current = data.key === key ? data : { fast: null, community: null }
+  const key = `${query}|${page}|${reload}|${exact}`
+  const current = data.key === key ? data : { plan: undefined, fast: null, community: null }
   const loadingFast = !current.fast
   const loadingCommunity = !current.community
+  const plan = current.plan ?? null
 
   useEffect(() => {
     let alive = true
@@ -56,16 +62,57 @@ export default function News() {
     const fresh = reload !== lastReload.current
     lastReload.current = reload
     const put = (part) => (value) =>
-      alive && setData((d) => (d.key === key ? { ...d, [part]: value } : { key, fast: null, community: null, [part]: value }))
-    fastSources({ query, page }).then(put('fast'))
-    communitySignals(query, packages, { fresh, page }).then(put('community'))
+      alive && setData((d) => (d.key === key ? { ...d, [part]: value } : { key, plan: undefined, fast: null, community: null, [part]: value }))
+
+    const run = async () => {
+      // ③ smart search: turn a question into the right query for each source (skipped when AI is off)
+      let p = null
+      if (query && !exact && isQuestion(query)) {
+        try {
+          p = (await aiSearch(query, packages)).plan
+        } catch {
+          p = null // AI off or failed: search the words as typed
+        }
+      }
+      put('plan')(p)
+      fastSources({ query: p?.hn_query ?? query, page, advisoryPackage: p?.packages.length === 1 ? p.packages[0] : undefined }).then(put('fast'))
+      communitySignals(query, packages, { fresh, page, sq: p?.web_query, nq: p?.news_query }).then(put('community'))
+    }
+    run()
     return () => {
       alive = false
     }
-  }, [key, query, page, packages, reload])
+  }, [key, query, page, exact, packages, reload])
 
+  // what to rank relevance against: the AI's reading of the question, or the words typed
+  const rankQuery = plan ? [...plan.packages, plan.topic].filter(Boolean).join(' ') || query : query
   const raw = useMemo(() => [...(current.fast?.items ?? []), ...(current.community?.items ?? [])], [current.fast, current.community])
-  const ranked = useMemo(() => rankNews(raw, { query, packages, sort }), [raw, query, packages, sort])
+  const preRanked = useMemo(() => rankNews(raw, { query: rankQuery, packages, sort }), [raw, rankQuery, packages, sort])
+
+  // ① AI filter: once everything has loaded, classify the items and update early warnings
+  const verdicts = aiData.key === key ? aiData.verdicts : null
+  const aiBusy = Boolean(ai?.configured) && !loadingFast && !loadingCommunity && aiData.key !== key
+  useEffect(() => {
+    if (!ai?.configured || loadingFast || loadingCommunity) return
+    let alive = true
+    const items = [...preRanked.confident, ...preRanked.low].filter((i) => !i.official && i.live && i.confidence >= 0.3).slice(0, 15)
+    aiFilter(items, packages).then(
+      (r) => {
+        if (!alive) return
+        // rate limit reached part-way: show what was checked; the rest is checked on the next refresh
+        const note = r.skipped ? `checked ${items.length - r.skipped} of ${items.length} stories — the rest on the next refresh (Groq rate limit)` : (r.errors?.[0] ?? null)
+        setAiData({ key, verdicts: new Map(r.results.map((v) => [v.id, v])), error: note })
+        // only the default feed (no search) refreshes the stack-wide alerts
+        if (!query && page === 0) setAlerts({ suspects: r.suspects, model: r.model, errors: r.errors, scannedAt: new Date().toISOString(), scanned: items.length })
+      },
+      (e) => alive && setAiData({ key, verdicts: null, error: e.message }),
+    )
+    return () => {
+      alive = false
+    }
+  }, [ai?.configured, loadingFast, loadingCommunity, preRanked, packages, key, query, page, setAlerts])
+
+  const ranked = useMemo(() => (verdicts ? rankNews(raw, { query: rankQuery, packages, sort, ai: verdicts }) : preRanked), [verdicts, raw, rankQuery, packages, sort, preRanked])
   const all = useMemo(() => [...ranked.confident, ...ranked.low], [ranked])
 
   const counts = useMemo(() => {
@@ -89,10 +136,11 @@ export default function News() {
   const related = relatedSearches(query, packages, current.community?.related ?? [])
   const scrapingdogMeta = current.community ? { ...current.community.meta, fallback: Boolean(current.community.fallback) } : null
 
-  const go = (q, p = 1) => {
+  const go = (q, p = 1, { exact: ex = false } = {}) => {
     const next = {}
     if (q) next.q = q
     if (p > 1) next.page = String(p)
+    if (ex || (exact && q === query)) next.exact = '1'
     setParams(next)
     setShowLow(false)
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -152,6 +200,29 @@ export default function News() {
         ))}
       </div>
 
+      {/* ③ smart search: show how the question was understood, with a way out */}
+      {plan && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-red-500/20 bg-red-500/[0.05] px-4 py-2 text-xs text-zinc-300">
+          <span className="text-red-400">✦</span>
+          AI searched for <span className="font-semibold text-white">{plan.web_query}</span>
+          {plan.packages.length > 0 && (
+            <span className="text-zinc-500">
+              (about <span className="font-mono text-zinc-300">{plan.packages.join(', ')}</span>)
+            </span>
+          )}
+          <button onClick={() => go(query, 1, { exact: true })} className="ml-auto text-zinc-400 underline-offset-2 hover:text-white hover:underline">
+            Search exactly “{query}” instead
+          </button>
+        </div>
+      )}
+
+      {/* ① early warnings for the user's stack, from the AI news filter */}
+      {(alerts?.suspects ?? []).some((s) => s.inStack && s.status !== 'other-version') && (
+        <div className="mt-6">
+          <EarlyWarnings alerts={alerts} ai={ai} />
+        </div>
+      )}
+
       <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div>
           {/* results header */}
@@ -177,6 +248,13 @@ export default function News() {
                 <Spinner className="h-3 w-3" /> Searching GitHub, X, Reddit and news…
               </span>
             )}
+            {aiBusy && (
+              <span className="flex items-center gap-2 text-xs text-zinc-500">
+                <Spinner className="h-3 w-3" /> AI is checking the results…
+              </span>
+            )}
+            {verdicts && <span className="text-xs text-red-300/80">✦ AI-checked</span>}
+            {aiData.key === key && aiData.error && <span className="text-xs text-amber-300/80">AI: {aiData.error}</span>}
             <div className="ml-auto flex rounded-full border border-white/10 p-0.5 text-xs">
               {[
                 ['relevance', 'Most relevant'],
@@ -352,7 +430,7 @@ export default function News() {
               <p>
                 Each item gets a score from <span className="text-zinc-200">source trust</span> (35%), <span className="text-zinc-200">relevance</span> to
                 your search or stack (35%), <span className="text-zinc-200">recency</span> (15%) and <span className="text-zinc-200">evidence</span> like a
-                CVE ID or official advisory (15%). Corroboration by other sources adds to it; profile pages, contested claims and samples lower it.
+                CVE ID or official advisory (15%). Corroboration by other sources adds to it; profile pages and contested claims lower it.
               </p>
               <p>Under 50% is moved to the end. Hover a score to see why.</p>
               <ul className="space-y-2 border-t border-white/[0.07] pt-2.5">
@@ -423,8 +501,8 @@ function ScrapingdogStatus({ meta, loading }) {
         </div>
       ) : (
         <p className="text-xs leading-relaxed text-zinc-500">
-          The backend isn&apos;t reachable or has no API key, so GitHub, X, Reddit and blog items are <span className="text-zinc-300">samples</span>. Start{' '}
-          <code className="text-zinc-300">backend</code> with <code className="text-zinc-300">SCRAPINGDOG_API_KEY</code> set to go live.
+          The backend isn&apos;t reachable or has no API key, so only Hacker News and GitHub Advisories are shown. Start{' '}
+          <code className="text-zinc-300">backend</code> with <code className="text-zinc-300">SCRAPINGDOG_API_KEYS</code> set for GitHub, X, Reddit, news and blog results.
         </p>
       )}
     </Card>
@@ -503,6 +581,23 @@ function Analysis({ url }) {
   )
 }
 
+// ① what the AI filter concluded about one item
+function AiVerdict({ v }) {
+  if (!v.is_threat)
+    return v.confidence >= 0.7 ? <p className="mt-1.5 text-xs text-zinc-500">✦ AI: not a reported threat to a specific package</p> : null
+  return (
+    <div className="mt-2 rounded-lg border border-red-500/20 bg-red-500/[0.05] px-3 py-2 text-xs">
+      <span className="font-semibold text-red-300">✦ AI: {AI_TYPE[v.type] ?? 'security threat'}</span>
+      {v.packages.length > 0 && (
+        <span className="ml-2 font-mono text-zinc-200">
+          {v.packages.map((p) => `${p.name}${p.versions.length ? `@${p.versions.join(', ')}` : ''}`).join(' · ')}
+        </span>
+      )}
+      {v.summary && <span className="mt-0.5 block text-zinc-400">{v.summary}</span>}
+    </div>
+  )
+}
+
 // Confidence score with its reasons on hover / focus
 function Confidence({ value = 0, reasons = [] }) {
   const tone = value >= 0.75 ? 'text-emerald-400 bg-emerald-500' : value >= 0.5 ? 'text-amber-300 bg-amber-400' : 'text-red-400 bg-red-500'
@@ -562,7 +657,6 @@ function NewsItem({ item }) {
                 </span>
               </>
             )}
-            {!item.live && <Tag>Sample</Tag>}
             {item.contested && <Tag tone="red">Contested claim</Tag>}
             <span className="ml-auto">
               <Confidence value={item.confidence} reasons={item.reasons} />
@@ -574,6 +668,7 @@ function NewsItem({ item }) {
             <Icon name="external" className="ml-1.5 inline h-3.5 w-3.5 opacity-0 transition group-hover:opacity-60" />
           </a>
           {item.snippet && <p className="mt-1 line-clamp-2 text-sm text-zinc-400">{item.snippet}</p>}
+          {item.ai && <AiVerdict v={item.ai} />}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {item.severity && <SeverityBadge level={item.severity} />}

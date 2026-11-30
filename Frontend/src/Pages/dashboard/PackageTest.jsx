@@ -1,19 +1,59 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import EarlyWarnings from '../../components/EarlyWarnings'
 import { Button, Card, Empty, Icon, PageHeader, SeverityBadge, Spinner, Stat, Tag } from '../../components/ui'
+import { aiParse, ALERT_STATUSES, scanForEarlyWarnings, useAiStatus } from '../../lib/ai'
 import { parsePackages, pkgKey, runPackageTest } from '../../lib/packages'
 import { timeAgo } from '../../lib/format'
-import { DEMO_WORKSPACE } from '../../data/demo'
-import { useWorkspace } from '../../lib/workspace'
+import { alertFor, useWorkspace } from '../../lib/workspace'
 
 export default function PackageTest() {
   const ws = useWorkspace()
+  const ai = useAiStatus()
   const [text, setText] = useState('')
   const [ecosystem, setEcosystem] = useState('npm')
   const [message, setMessage] = useState(null) // { tone, text }
   const [progress, setProgress] = useState(null)
   const [dragging, setDragging] = useState(false)
+  const [parsing, setParsing] = useState(false)
+  const [scanning, setScanning] = useState(false)
   const fileInput = useRef(null)
+  const earlyWarnings = (ws.alerts?.suspects ?? []).filter((s) => s.inStack && ALERT_STATUSES.has(s.status))
+
+  // ① scan community news with AI for threats to these packages
+  async function scanNews() {
+    setScanning(true)
+    try {
+      ws.setAlerts(await scanForEarlyWarnings(ws.packages))
+    } catch (e) {
+      setMessage({ tone: 'warn', text: `News scan failed: ${e.message}` })
+    }
+    setScanning(false)
+  }
+
+  // ② let the AI pull packages out of anything pasted; every one is verified against npm / PyPI
+  async function handleAI() {
+    setParsing(true)
+    setMessage(null)
+    try {
+      const r = await aiParse(text, ecosystem)
+      const list = r.packages.map((p) => ({ name: p.name, version: p.status === 'version-not-found' ? null : p.version, ecosystem: p.ecosystem }))
+      const badVersion = r.packages.filter((p) => p.status === 'version-not-found')
+      if (list.length) {
+        const merged = [...new Map([...ws.packages, ...list].map((p) => [pkgKey(p), p])).values()]
+        ws.setPackages(merged)
+        setText('')
+      }
+      const parts = [`AI found ${list.length} package${list.length === 1 ? '' : 's'}, all verified on npm/PyPI`]
+      if (badVersion.length) parts.push(`${badVersion.map((p) => `${p.name}@${p.version}`).join(', ')}: that version doesn't exist, so the latest will be tested`)
+      if (r.rejected.length) parts.push(`ignored (not real packages): ${r.rejected.map((p) => p.name).join(', ')}`)
+      if (r.notes?.length) parts.push(...r.notes)
+      setMessage({ tone: list.length ? 'ok' : 'warn', text: list.length ? `${parts.join('. ')}.` : 'The AI found no packages in that text.' })
+    } catch (e) {
+      setMessage({ tone: 'warn', text: `AI extraction failed: ${e.message}` })
+    }
+    setParsing(false)
+  }
 
   const resultsByKey = Object.fromEntries((ws.scan?.results ?? []).map((r) => [pkgKey(r), r]))
   const results = ws.scan?.results ?? []
@@ -92,9 +132,19 @@ export default function PackageTest() {
         </div>
       )}
 
+      <div className="mb-6">
+        <EarlyWarnings alerts={ws.alerts} ai={ai} onScan={scanNews} scanning={scanning} />
+      </div>
+
       {ws.scan && (
-        <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
+        <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-6">
           <Stat label="Tested" value={results.length} sub={`${timeAgo(ws.scan.at)}`} />
+          <Stat
+            label="Early warnings"
+            value={earlyWarnings.filter((s) => s.status === 'early-warning').length}
+            tone={earlyWarnings.some((s) => s.status === 'early-warning') ? 'danger' : 'default'}
+            sub="from community news (AI)"
+          />
           <Stat label="Vulnerable" value={vulnerable.length} tone={vulnerable.length ? 'danger' : 'safe'} sub="packages with known issues" />
           <Stat label="Malware" value={malware.length} tone={malware.length ? 'danger' : 'safe'} sub="compromised releases" />
           <Stat label="Clean" value={results.filter((r) => r.status === 'clean').length} tone="safe" sub="no known issues" />
@@ -176,18 +226,19 @@ export default function PackageTest() {
                 Replace list
               </Button>
             </div>
+            <Button
+              variant="ghost"
+              className="mt-2 w-full border-red-500/30 text-red-200 hover:bg-red-600/10"
+              onClick={handleAI}
+              disabled={!text.trim() || parsing || !ai?.configured}
+              title={ai?.configured ? 'Paste anything — npm ls / pip freeze output, a Dockerfile, a README, an error log, or "we use React 18 and axios"' : 'AI is off: set GROQ_API_KEY in backend/.env'}
+            >
+              {parsing ? <Spinner className="h-3.5 w-3.5" /> : '✦'} {parsing ? 'Extracting…' : 'Extract with AI'}
+            </Button>
+            <p className="mt-1.5 text-[11px] text-zinc-500">
+              {ai?.configured ? 'Paste anything: logs, npm ls, pip freeze, a Dockerfile, a README or plain text. Every package is verified on npm/PyPI.' : 'AI extraction is off (no GROQ_API_KEY).'}
+            </p>
           </Card>
-
-          <button
-            onClick={() => {
-              ws.setAppName(DEMO_WORKSPACE.appName)
-              ws.setPackages(DEMO_WORKSPACE.packages)
-              setMessage({ tone: 'ok', text: 'Loaded the demo crypto wallet app (includes the hijacked chalk & debug versions).' })
-            }}
-            className="w-full rounded-xl border border-white/[0.07] px-4 py-3 text-left text-sm text-zinc-400 hover:border-white/15 hover:text-white"
-          >
-            Load demo crypto wallet app →
-          </button>
         </div>
 
         {/* package table */}
@@ -238,7 +289,10 @@ export default function PackageTest() {
                         </td>
                         <td className={`px-3 py-3 font-mono ${isOutdated ? 'text-amber-300' : 'text-zinc-500'}`}>{r?.latest ?? '—'}</td>
                         <td className="px-3 py-3">
-                          <Status r={r} />
+                          <div className="flex flex-col items-start gap-1">
+                            <Status r={r} />
+                            <EarlyFlag alert={alertFor(ws.alerts, p)} />
+                          </div>
                         </td>
                         <td className="max-w-xs px-3 py-3">
                           {top ? (
@@ -271,6 +325,17 @@ export default function PackageTest() {
         </Card>
       </div>
     </>
+  )
+}
+
+// ① flag from the AI news filter, shown next to the OSV result
+function EarlyFlag({ alert }) {
+  if (!alert || !ALERT_STATUSES.has(alert.status)) return null
+  const label = { 'early-warning': '⚠ Early warning', confirmed: 'Reported + in OSV', 'unknown-version': 'Reported — check version' }[alert.status]
+  return (
+    <span title={`${alert.summary} (${alert.sources.length} source${alert.sources.length === 1 ? '' : 's'})`}>
+      <Tag tone={alert.status === 'early-warning' ? 'red' : 'amber'}>{label}</Tag>
+    </span>
   )
 }
 

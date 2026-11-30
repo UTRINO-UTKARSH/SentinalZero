@@ -170,8 +170,12 @@ export function relatedFrom(data) {
   return [...new Set(out.filter((s) => typeof s === 'string' && s.trim()))].slice(0, 8)
 }
 
-export async function getSignals(sd, { q = '', packages = [], ecosystem = 'npm', freshness = 'm', maxXEnrich = 2, fresh = false, page = 0 }) {
+export async function getSignals(sd, { q = '', packages = [], ecosystem = 'npm', freshness = 'm', maxXEnrich = 2, fresh = false, page = 0, overrides = {} }) {
   const queries = buildQueries(q, packages, ecosystem)
+  // smart search (AI) may supply better queries; news must stay plain words (Google News ignores OR / quotes)
+  const clean = (s) => String(s ?? '').replace(/\bsite:\S+/gi, '').replace(/\s+/g, ' ').trim()
+  if (clean(overrides.search)) queries.search = clean(overrides.search)
+  if (clean(overrides.news)) queries.news = clean(overrides.news).replace(/["“”]/g, '').replace(/\bOR\b/g, ' ').replace(/\s+/g, ' ').trim()
   const tbs = FRESHNESS[freshness] ?? FRESHNESS.m
   const pageParam = page > 0 ? page : undefined // Scrapingdog `page` is 0-based; omit for the first page
   const errors = []
