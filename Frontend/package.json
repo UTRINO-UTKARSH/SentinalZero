@@ -8,7 +8,9 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "serve": "node server.js",
+    "start": "node server.js"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -33,5 +35,8 @@
     "globals": "^17.14.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

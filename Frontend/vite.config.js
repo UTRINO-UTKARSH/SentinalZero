@@ -30,6 +30,9 @@ export default defineConfig(({ mode }) => {
   // never ends up in browser code. Only VITE_* variables are ever exposed to the browser; this one isn't.
   const env = loadEnv(mode, process.cwd(), '')
   const headers = env.SZ_API_TOKEN ? { 'X-SZ-Token': env.SZ_API_TOKEN } : undefined
+  // SZ_BACKEND_URL: use a deployed backend (e.g. https://sentinalzero-s71i.onrender.com) instead of ../backend
+  const target = env.SZ_BACKEND_URL || 'http://localhost:8787'
+  const proxy = { '/api': { target, headers, changeOrigin: target.startsWith('https:'), secure: true } }
   return {
     devtools: {
       // devtools only for `vite dev`: enabling it for `vite build` made the build hang
@@ -38,10 +41,10 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), cspPlugin],
     server: {
       // the backend (../backend) holds every API key; the browser only ever calls /api
-      proxy: { '/api': { target: 'http://localhost:8787', headers } },
+      proxy,
     },
     preview: {
-      proxy: { '/api': { target: 'http://localhost:8787', headers } },
+      proxy,
     },
   }
 })

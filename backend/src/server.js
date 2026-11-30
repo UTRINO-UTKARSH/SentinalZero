@@ -243,7 +243,7 @@ const post = {
 async function aiStatus() {
   if (!groq.configured) return { configured: false }
   try {
-    return { configured: true, model: await groq.model(), ...groq.stats() }
+    return { ...groq.stats(), configured: true, model: await groq.model() } // stats().model is only the fixed GROQ_MODEL
   } catch (e) {
     return { configured: true, error: e.message, ...groq.stats() }
   }
