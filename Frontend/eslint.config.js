@@ -20,7 +20,7 @@ export default defineConfig([
   },
   // files that run in Node, not the browser
   {
-    files: ['server.js', 'vite.config.js'],
+    files: ['server.js', 'vite.config.js', 'api/**/*.js'],
     languageOptions: { globals: globals.node },
   },
 ])
