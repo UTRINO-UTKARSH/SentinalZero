@@ -242,3 +242,101 @@ export function parseJsonObject(text) {
   }
   throw new HttpError(502, 'The AI returned something that is not valid JSON')
 }
+
+/* =========================================================================
+   Model chain: a primary model plus fallbacks. Each model has its own rate-limit budget on Groq,
+   so when one is busy, failing, retired or too small for the prompt, the next one answers.
+   ========================================================================= */
+
+export const DEFAULT_FIX_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-safeguard-20b', 'allam-2-7b']
+
+export class GroqChain {
+  // primaryWaitMs: how long to wait for the primary model's per-minute budget before falling back
+  // (it's the best model, so it's worth a short wait); fallbacks are only waited on briefly
+  constructor({ apiKey, models = DEFAULT_FIX_MODELS, fetchImpl = fetch, maxPromptTokens = 3000, maxOutputTokens = 1500, maxWaitMs = 4000, primaryWaitMs = 25_000, log = console } = {}) {
+    this.apiKey = apiKey?.trim() || null
+    this.fetch = fetchImpl
+    this.log = log
+    this.wanted = models.map((m) => m.trim()).filter(Boolean)
+    this.opts = { maxPromptTokens, maxOutputTokens, maxWaitMs }
+    this.primaryWaitMs = primaryWaitMs
+    this.clients = new Map() // model -> Groq
+    this.available = null // model -> context window (from the account's model list)
+    this.used = [] // { model, ok, error } per call, for the report
+  }
+
+  get configured() {
+    return Boolean(this.apiKey)
+  }
+
+  get maxPromptTokens() {
+    return this.opts.maxPromptTokens
+  }
+
+  userBudgetChars(system) {
+    return Math.max(0, Math.floor((this.opts.maxPromptTokens - estimateTokens(system)) * 3.5))
+  }
+
+  async #models() {
+    if (this.available) return this.available
+    try {
+      const res = await this.fetch(`${BASE}/models`, { headers: { Authorization: `Bearer ${this.apiKey}` }, signal: AbortSignal.timeout(15_000) })
+      if (res.status === 401) throw new HttpError(502, 'Groq rejected the API key (401)')
+      const list = res.ok ? ((await res.json()).data ?? []) : []
+      this.available = new Map(list.filter((m) => m.active !== false).map((m) => [m.id, m.context_window ?? 8192]))
+    } catch (e) {
+      if (e instanceof HttpError) throw e
+      this.available = new Map() // list unavailable: try the configured models anyway
+    }
+    return this.available
+  }
+
+  #client(model) {
+    const wait = model === this.wanted[0] ? this.primaryWaitMs : this.opts.maxWaitMs
+    if (!this.clients.has(model)) this.clients.set(model, new Groq({ apiKey: this.apiKey, model, fetchImpl: this.fetch, ...this.opts, maxWaitMs: wait, log: this.log }))
+    return this.clients.get(model)
+  }
+
+  // The order actually tried: configured models the account has (all configured ones if the list is unknown)
+  async chain() {
+    const av = await this.#models()
+    return av.size ? this.wanted.filter((m) => av.has(m)) : this.wanted
+  }
+
+  // Like Groq.json, but falls through the chain. Returns { data, model, cached, fallbacks: [{ model, error }] }.
+  async json({ system, user, maxTokens = this.opts.maxOutputTokens }) {
+    if (!this.configured) throw new HttpError(503, 'GROQ_API_KEY is not set')
+    const av = await this.#models()
+    const order = await this.chain()
+    if (!order.length) throw new HttpError(502, `None of the configured models (${this.wanted.join(', ')}) is available on this Groq account`)
+    const need = estimateTokens(system) + estimateTokens(user) + maxTokens
+    const fallbacks = []
+    for (const model of order) {
+      const ctx = av.get(model)
+      if (ctx && need > ctx * 0.9) {
+        fallbacks.push({ model, error: `prompt too large for its ${ctx}-token context` })
+        continue
+      }
+      try {
+        const r = await this.#client(model).json({ system, user, maxTokens })
+        this.used.push({ model, ok: true })
+        return { ...r, fallbacks }
+      } catch (e) {
+        fallbacks.push({ model, error: e.message })
+        this.used.push({ model, ok: false, error: e.message })
+        // a bad key won't work on any model
+        if (/401|invalid API key/i.test(e.message)) throw e
+      }
+    }
+    throw new HttpError(502, `All models failed: ${fallbacks.map((f) => `${f.model}: ${f.error}`).join(' · ')}`)
+  }
+
+  stats() {
+    const by = {}
+    for (const u of this.used) {
+      by[u.model] ??= { ok: 0, failed: 0 }
+      by[u.model][u.ok ? 'ok' : 'failed']++
+    }
+    return { models: this.wanted, calls: by, tokensUsed: [...this.clients.values()].reduce((n, c) => n + c.tokensUsed, 0) }
+  }
+}

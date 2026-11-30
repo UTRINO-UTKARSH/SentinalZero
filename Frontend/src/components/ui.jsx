@@ -62,7 +62,7 @@ const SEVERITY = {
 export function SeverityBadge({ level = 'unknown' }) {
   return (
     <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${SEVERITY[level] ?? SEVERITY.unknown}`}>
-      {level}
+      {level === 'unknown' ? 'not rated' : level}
     </span>
   )
 }

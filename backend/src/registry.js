@@ -29,6 +29,14 @@ function cached(key, fn) {
 
 const npmPath = (name) => name.replace('/', '%2F')
 
+const safeLink = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null)
+// "git+https://github.com/a/b.git" / { url } -> "https://github.com/a/b" (GitHub/GitLab only)
+function repoUrl(r) {
+  const raw = typeof r === 'string' ? r : r?.url
+  const m = /(github\.com|gitlab\.com)[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[#/].*)?$/.exec(String(raw ?? ''))
+  return m ? `https://${m[1]}/${m[2]}` : null
+}
+
 // npm packument reduced to what we need (full documents can be megabytes)
 export function npmInfo(name, fetchImpl = fetch) {
   return cached(`npm:${name}`, async () => {
@@ -51,7 +59,7 @@ export function npmInfo(name, fetchImpl = fetch) {
         deprecated: typeof m.deprecated === 'string' ? m.deprecated : null,
       }
     }
-    return { name, latest: d['dist-tags']?.latest ?? null, versions, created: d.time?.created ?? null }
+    return { name, latest: d['dist-tags']?.latest ?? null, versions, created: d.time?.created ?? null, repository: repoUrl(d.repository) }
   })
 }
 
@@ -70,7 +78,9 @@ export function pypiInfo(name, fetchImpl = fetch) {
         yanked: files.every((f) => f.yanked) ? files[0].yanked_reason || 'yanked' : null,
       }
     }
-    return { name, latest: d.info?.version ?? null, versions }
+    const urls = d.info?.project_urls ?? {}
+    const pick = (re) => Object.entries(urls).find(([k]) => re.test(k))?.[1]
+    return { name, latest: d.info?.version ?? null, versions, repository: repoUrl(pick(/source|repo|code|github/i) ?? d.info?.home_page), changelog: safeLink(pick(/change|release|history|news/i)) }
   })
 }
 

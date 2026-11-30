@@ -138,3 +138,32 @@ export function maxSatisfying(versions, range) {
 }
 
 export const isExact = (v) => Boolean(parse(v))
+
+// Loose comparison for any ecosystem's version strings ("3.2", "2.17.1", "5.2.20.RELEASE", "1.0.0rc1",
+// "v0.17.0", "41"): numeric parts compared as numbers, then a pre-release suffix (a/b/rc/alpha/beta/dev/
+// pre/snapshot) sorts before the plain release. Returns null when either side has no leading number.
+const PRE = /^[-._]?(a|b|c|rc|alpha|beta|pre|preview|dev|snapshot|m)\d*/i
+export function looseCompare(a, b) {
+  const split = (v) => {
+    const m = /^v?(\d+(?:\.\d+)*)(.*)$/i.exec(String(v ?? '').trim())
+    return m ? { nums: m[1].split('.').map(Number), rest: m[2] } : null
+  }
+  const x = split(a)
+  const y = split(b)
+  if (!x || !y) return null
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0)
+    if (d) return d
+  }
+  const xp = PRE.test(x.rest)
+  const yp = PRE.test(y.rest)
+  if (xp !== yp) return xp ? -1 : 1
+  return x.rest === y.rest ? 0 : x.rest < y.rest ? -1 : 1
+}
+
+// Highest of a list of version strings (loose comparison), ignoring empties
+export function maxVersion(list) {
+  let best = null
+  for (const v of list) if (v && (best == null || (looseCompare(v, best) ?? 0) > 0)) best = v
+  return best
+}

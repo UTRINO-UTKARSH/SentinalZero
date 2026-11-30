@@ -98,8 +98,26 @@ The dashboard has three sections, plus a background service.
 - **App risk profile:** what the app handles (wallet keys, payments, KYC data, trading, admin only) and how much value it moves.
 - **Background watch:** the backend re-tests the packages on a schedule and pushes new findings to Discord or Slack.
 
+### 3.4 CLI: targeted code fixes
+The `sentinalzero fix` command runs inside a project. It finds the code that uses each vulnerable package (imports, calls through the imported name, and the functions the advisory names), and makes only the changes needed:
+- **Dependency versions:** written without AI.
+- **Affected lines of code:** changed with AI (`openai/gpt-oss-120b` with 4 fallback models).
+
+Every edit is validated: it must stay inside the affected region, can't touch secrets, add imports or execution calls, and the file must still parse. You approve each change as a diff, and the original file is backed up. The Markdown report of what changed is uploaded to **Reports › Code fixes**. See [CLI.md](CLI.md).
+
 ### 3.3 Vulnerability reports
-- **Your packages:** every issue, sorted by priority, with CVSS, exploit probability, KEV status, money at risk, the fix command and compliance tags.
+An analytics portal for the last package test (each view has its own link, e.g. `?tab=packages&pkg=…`):
+- **Analytics:**
+  - Headline figures: risk score, vulnerable packages, issues by severity, exploited now, fixable-by-upgrade %, money at risk.
+  - **AI analysis (Groq):** risk level, headline, summary, a "do this first" action list and what an attacker could do. It is checked against the scan, and the AI never sets versions.
+  - Charts: issues by severity, flaw types (CWE categories), riskiest packages, where the risk comes from (direct / indirect / dev, ecosystem, fix availability).
+  - A **fix plan** table with the right command per ecosystem.
+  - Export as a Markdown report or JSON.
+- **Package analysis:** one card per vulnerable package.
+  - **The safe version:** the lowest version that fixes every issue on its release line.
+  - **How to fix it:** an npm command, an `overrides` snippet for indirect packages, a `pom.xml` change, `go get`, `cargo update`, or pinning a GitHub Action to a SHA.
+  - **The flaws:** flaw types (CWE), with the **vulnerable code** (modules and functions, where the database names them) and the **patch** (fix commits).
+  - **Every vulnerability**, with its affected range, the fix on your release line, CVSS, EPSS, KEV, money at risk and compliance tags.
 - **Early warnings:** the AI scan of community news for your stack.
 - **Official sources:** the latest GitHub-reviewed advisories.
 - **Alert history:** an append-only, **tamper-evident** log of every alert, with a live integrity check.
@@ -330,10 +348,18 @@ A single article, or a planted fake post, can't trigger a red alert. A red **ear
 
 ## 8. The AI layer (Groq)
 
-**Three features:**
+**Four features:**
 1. **AI filter:** classifies news items and extracts affected packages and versions. This connects News to Package test.
 2. **Smart input parser:** messy text becomes a verified package list.
 3. **Smart search:** a question becomes an optimised query per source.
+4. **Report analysis:** in Reports, an executive summary and "do this first" plan for the whole package test. Any package or version not in the scan is dropped.
+5. **Developer brief:** "Explain for developers" on any vulnerability. It reads the advisory and returns what an attacker can do, the conditions under which you're affected, `rg` commands to find the vulnerable usage in your code, and a workaround. Search terms must appear in the advisory itself.
+
+**Developer checklist (no AI)**, for every vulnerable package:
+- **Malware incident steps:** stop deploys, reinstall cleanly, rotate secrets, check CI.
+- **① Check:** the dependency chain (your app › express › qs), a search for your imports of the package and the vulnerable functions, and the command that shows who pulls it in.
+- **② Fix:** the per-ecosystem fix, how big the version jump is (patch / minor / major, with a breaking-change warning), and changelog links. For malware it prefers a clean release on the same major line.
+- **③ Verify:** the command to confirm the installed version.
 
 **Rules enforced in code:**
 1. **The AI suggests, the APIs confirm.** Names and versions are checked on npm/PyPI; "vulnerable or not" comes only from OSV.

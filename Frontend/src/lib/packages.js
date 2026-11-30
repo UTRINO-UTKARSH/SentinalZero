@@ -57,7 +57,7 @@ export const ECOSYSTEM_LABEL = { npm: 'npm', pypi: 'PyPI', go: 'Go', cargo: 'Rus
 // Full package test on the backend
 export function runPackageTest(packages, profile) {
   return apiPost('/api/scan', {
-    packages: packages.map(({ name, version, range, ecosystem, direct, dev, via, ref }) => ({ name, version, range, ecosystem, direct, dev, via, ref })),
+    packages: packages.map(({ name, version, range, ecosystem, direct, dev, via, chain, ref }) => ({ name, version, range, ecosystem, direct, dev, via, chain, ref })),
     profile,
   })
 }

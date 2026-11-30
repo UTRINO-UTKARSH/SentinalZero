@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+// SentinalZero CLI — run it inside any project.
+//
+//   sentinalzero                     interactive session in the current folder (scan, fix, explain, ask…)
+//   sentinalzero scan  [dir]         test every dependency, print what is vulnerable
+//   sentinalzero fix   [dir]         fix vulnerable dependencies + only the code that uses them, write a report
+//   sentinalzero explain <package>   what's wrong with one package, where your code uses it, how to fix it
+//   sentinalzero ask "<question>"    ask about this project's dependencies in plain English (AI)
+//   sentinalzero login               save your Groq key and dashboard URL/token (once, in your user profile)
+//   sentinalzero config / logout     show / remove the saved settings
+//
+// fix options: --dry-run · --yes · --no-ai · --max-ai N · --upload · --allow-dirty
+// global:      --env-file PATH (load keys from a file; the project's own .env is never read)
+//
+// Safety: reads your files, never runs them, never installs packages. Code edits are limited to the
+// lines that use a vulnerable package, validated, shown as a diff and approved before writing.
+
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
+import { askProject, explainPackage, fixProject, lastReport, makeChain, scanProject, uploadReport } from './commands.js'
+import { applyConfig, clearConfig, CONFIG_FILE, mask, readConfig, writeConfig } from './config.js'
+import { ask, askHidden, bold, closePrompt, cyan, dim, green, red, say, yellow } from './ui.js'
+
+const argv = process.argv.slice(2)
+const flag = (n) => argv.includes(`--${n}`)
+const opt = (n, d) => {
+  const i = argv.indexOf(`--${n}`)
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d
+}
+const valued = new Set(['--max-ai', '--env-file'].flatMap((o) => (argv.includes(o) ? [argv[argv.indexOf(o) + 1]] : [])))
+const positional = argv.filter((a) => !a.startsWith('--') && !valued.has(a))
+const cmd = positional[0]
+
+// keys: environment > --env-file > ~/.sentinalzero/config.json
+if (opt('env-file')) {
+  try {
+    process.loadEnvFile(resolve(opt('env-file')))
+  } catch (e) {
+    say(red(`Can't read --env-file: ${e.message}`))
+    process.exit(2)
+  }
+}
+applyConfig()
+
+const help = () => say(readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 17).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+const fixOpts = (words = argv) => ({
+  dryRun: words.includes('--dry-run'),
+  yes: words.includes('--yes'),
+  noAi: words.includes('--no-ai'),
+  allowDirty: words.includes('--allow-dirty'),
+  upload: words.includes('--upload'),
+  maxAi: Number(opt('max-ai', 16)),
+})
+const dirArg = (i = 1) => resolve(positional[i] ?? '.')
+const mustExist = (dir) => {
+  if (!existsSync(dir)) {
+    say(red(`No such folder: ${dir}`))
+    process.exit(2)
+  }
+  return dir
+}
+
+async function login() {
+  const cfg = readConfig()
+  say(bold('SentinalZero login') + dim(` — saved to ${CONFIG_FILE} (your user profile only, never in a project)`))
+  say(dim('Press Enter to keep the current value.'))
+  const key = await askHidden(`Groq API key (console.groq.com/keys) [${mask(cfg.groqKey)}]: `)
+  if (key) cfg.groqKey = key
+  const url = ((await ask(`Dashboard backend URL, for --upload (optional) [${cfg.backendUrl ?? 'not set'}]: `)) ?? '').trim()
+  if (url) {
+    if (!/^https?:\/\//.test(url)) say(yellow('  ignored: must start with http:// or https://'))
+    else cfg.backendUrl = url.replace(/\/$/, '')
+  }
+  const tok = await askHidden(`Dashboard API token (SZ_API_TOKEN) [${mask(cfg.backendToken)}]: `)
+  if (tok) cfg.backendToken = tok
+  writeConfig(cfg)
+  say(green('Saved.'))
+  if (cfg.groqKey) {
+    process.env.GROQ_API_KEY = cfg.groqKey
+    try {
+      say(dim(`Groq models available for analysis: ${(await makeChain().chain()).join(' → ') || 'none of the configured ones'}`))
+    } catch (e) {
+      say(red(`Groq check failed: ${e.message}`))
+    }
+  }
+}
+
+function showConfig() {
+  const cfg = readConfig()
+  say(bold('SentinalZero settings') + dim(` (${CONFIG_FILE})`))
+  say(`  Groq key:        ${process.env.GROQ_API_KEY ? green(mask(process.env.GROQ_API_KEY)) : yellow('not set — run sentinalzero login')}${process.env.GROQ_API_KEY && !cfg.groqKey ? dim(' (from environment)') : ''}`)
+  say(`  Dashboard URL:   ${process.env.SZ_BACKEND_URL ?? dim('not set')}`)
+  say(`  Dashboard token: ${process.env.SZ_API_TOKEN ? mask(process.env.SZ_API_TOKEN) : dim('not set')}`)
+  say(`  Models:          ${process.env.SZ_FIX_MODELS ?? 'openai/gpt-oss-120b + 4 fallbacks (default)'}`)
+}
+
+/* ---------------- interactive session ---------------- */
+
+const SESSION_HELP = `${bold('Commands')}
+  ${cyan('scan')}                 test every dependency again
+  ${cyan('fix')}                  fix vulnerable dependencies + affected code (asks before each change)
+  ${cyan('fix --dry-run')}        preview the fixes, change nothing
+  ${cyan('fix --no-ai')}          dependency versions only
+  ${cyan('explain <package>')}    what's wrong with a package, where you use it, how to fix it
+  ${cyan('report')}               show where the last report is
+  ${cyan('upload')}               send the last report to the dashboard
+  ${cyan('config')} · ${cyan('login')}       settings
+  ${cyan('help')} · ${cyan('exit')}
+  …or just type a question, e.g. ${dim('"is anything here actually exploitable?"')} or ${dim('"what should I fix first?"')}`
+
+async function session(root) {
+  say(bold('SentinalZero') + dim(` · ${root}`))
+  say(dim(process.env.GROQ_API_KEY ? 'AI: openai/gpt-oss-120b (+4 fallbacks)' : 'AI off — run `login` to enable code analysis and questions'))
+  let state = await scanProject(root)
+  say('')
+  say(dim('Type help for commands, or ask a question. exit to leave.'))
+  for (;;) {
+    let line
+    try {
+      const raw = await ask(bold(cyan('sentinalzero › ')))
+      if (raw == null) break // input ended
+      line = raw.trim()
+    } catch {
+      break // input closed (Ctrl+C / Ctrl+D)
+    }
+    if (!line) continue
+    const [word, ...rest] = line.split(/\s+/)
+    const w = word.toLowerCase()
+    try {
+      if (w === 'exit' || w === 'quit') break
+      else if (w === 'help' || w === '?') say(SESSION_HELP)
+      else if (w === 'scan') state = await scanProject(root)
+      else if (w === 'fix') {
+        if (!state) continue
+        await fixProject(state, { ...fixOpts(rest), maxAi: 16 })
+        say(dim('Re-scanning to show what is left…'))
+        state = await scanProject(root, { quiet: true })
+      } else if (w === 'explain') {
+        if (!rest[0]) say(yellow('Usage: explain <package>'))
+        else if (state) await explainPackage(state, rest[0])
+      } else if (w === 'report') {
+        const r = lastReport(root)
+        say(r ? `Last report: ${r.file}` : dim('No report yet — run fix or fix --dry-run.'))
+      } else if (w === 'upload') {
+        const r = lastReport(root)
+        if (!r) say(dim('No report yet — run fix first.'))
+        else await uploadReport({ project: basename(root), mode: /changes applied/.test(r.markdown) ? 'applied' : 'dry-run', markdown: r.markdown, summary: state?.summary ?? {} })
+      } else if (w === 'config') showConfig()
+      else if (w === 'login') {
+        await login()
+        applyConfig()
+      } else if (state) await askProject(state, line)
+      else say(dim('No dependency files here — nothing to answer about. Type exit to leave.'))
+    } catch (e) {
+      say(red(`Error: ${e.message}`))
+    }
+  }
+  closePrompt()
+}
+
+/* ---------------- dispatch ---------------- */
+
+try {
+  if (flag('help') || cmd === 'help') help()
+  else if (flag('version') || cmd === 'version') say(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
+  else if (!cmd) {
+    // --interactive also accepts piped input, for scripting and testing
+    if (process.stdin.isTTY || flag('interactive')) await session(mustExist(resolve('.')))
+    else help()
+  } else if (cmd === 'login') await login()
+  else if (cmd === 'logout') {
+    clearConfig()
+    say(green('Removed saved settings.'))
+  } else if (cmd === 'config') showConfig()
+  else if (cmd === 'scan') {
+    const state = await scanProject(mustExist(dirArg()))
+    process.exitCode = state?.vulnerable.some((r) => r.priority >= 70) ? 1 : 0
+  } else if (cmd === 'fix') {
+    const state = await scanProject(mustExist(dirArg()))
+    if (state) await fixProject(state, fixOpts())
+  } else if (cmd === 'explain') {
+    if (!positional[1]) say(yellow('Usage: sentinalzero explain <package>'))
+    else {
+      const state = await scanProject(mustExist(resolve('.')), { quiet: true })
+      if (state) await explainPackage(state, positional[1])
+    }
+  } else if (cmd === 'ask') {
+    const q = positional.slice(1).join(' ')
+    if (!q) say(yellow('Usage: sentinalzero ask "what should I fix first?"'))
+    else {
+      const state = await scanProject(mustExist(resolve('.')), { quiet: true })
+      if (state) await askProject(state, q)
+    }
+  } else {
+    say(red(`Unknown command "${cmd}".`))
+    help()
+    process.exitCode = 2
+  }
+} finally {
+  closePrompt()
+}

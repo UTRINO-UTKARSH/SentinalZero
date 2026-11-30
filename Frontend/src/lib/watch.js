@@ -9,7 +9,7 @@ export const setWatch = ({ enabled, appName, packages, profile }) =>
     enabled,
     appName,
     profile,
-    packages: packages?.map(({ name, version, range, ecosystem, direct, dev, via, ref }) => ({ name, version, range, ecosystem, direct, dev, via, ref })),
+    packages: packages?.map(({ name, version, range, ecosystem, direct, dev, via, chain, ref }) => ({ name, version, range, ecosystem, direct, dev, via, chain, ref })),
   })
 
 export const runWatch = () => apiPost('/api/watch/run', {})
@@ -24,3 +24,7 @@ export const HANDLES = {
   trading: 'Trading / order execution',
   admin: 'Internal admin tools only',
 }
+
+// Fix reports uploaded by the CLI (sentinalzero fix --upload)
+export const getFixReports = () => apiGet('/api/fix-reports')
+export const getFixReport = (id) => apiGet(`/api/fix-report?id=${encodeURIComponent(id)}`)

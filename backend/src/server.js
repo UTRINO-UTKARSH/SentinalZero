@@ -1,6 +1,7 @@
 // SentinalZero API. Keeps the Scrapingdog, Groq and GitHub keys on the server; the frontend calls /api/*.
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { buildSuspects, filterItems, parsePackagesAI, planSearch } from './ai.js'
+import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
 import { AlertLog, alertsFromSuspects } from './alerts.js'
 import { analyzeSource } from './evidence.js'
 import { Groq } from './groq.js'
@@ -177,6 +178,14 @@ const get = {
   '/api/advisories': async (qs) => githubAdvisories(qs),
   '/api/ai/status': async () => aiStatus(),
   '/api/watch': async () => ({ ...watcher.status(), handles: HANDLES }),
+  // GET /api/fix-reports -> reports uploaded by the CLI (sentinalzero fix --upload), newest first, without the body
+  '/api/fix-reports': async () => store.read('fix-reports.json', []).map(({ markdown, ...meta }) => ({ ...meta, size: markdown.length })),
+  // GET /api/fix-report?id=… -> one report with its Markdown
+  '/api/fix-report': async (qs) => {
+    const r = store.read('fix-reports.json', []).find((x) => x.id === qs.get('id'))
+    if (!r) throw new HttpError(404, 'Report not found')
+    return r
+  },
   // GET /api/alerts -> newest first + whether the hash chain is intact
   '/api/alerts': async (qs) => ({ alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }),
 }
@@ -199,6 +208,27 @@ const post = {
     expensive: true,
     maxBody: MAX_FILE_BODY,
     fn: async (body) => runScan(body.packages, { profile: body.profile, signalLimit: SIGNAL_LIMIT }),
+  },
+
+  // POST /api/fix-reports { project, mode, markdown, summary } -> store a CLI fix report for the dashboard
+  '/api/fix-reports': {
+    maxBody: 1024 * 1024,
+    fn: async (body) => {
+      const markdown = String(body.markdown ?? '')
+      if (!markdown.trim() || markdown.length > 800_000) throw new HttpError(400, 'markdown is required (max 800 KB)')
+      const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+      const sm = body.summary ?? {}
+      const entry = {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        project: String(body.project ?? 'project').slice(0, 120),
+        mode: body.mode === 'applied' ? 'applied' : 'dry-run',
+        summary: Object.fromEntries(['packages', 'vulnerable', 'vulns', 'critical', 'high', 'malware', 'kev', 'depChanges', 'codeChanges', 'review'].map((k) => [k, num(sm[k])])),
+        markdown,
+      }
+      store.write('fix-reports.json', [entry, ...store.read('fix-reports.json', [])].slice(0, 50))
+      return { id: entry.id }
+    },
   },
 
   // POST /api/watch { enabled, appName, packages, profile } -> background monitoring settings
@@ -231,6 +261,24 @@ const post = {
   },
 
   // ③ smart search
+  // ④ AI report analysis: executive summary + action plan from a package test's facts
+  '/api/ai/report': {
+    expensive: true,
+    fn: async (body) => {
+      requireAI()
+      return explainReport(groq, body)
+    },
+  },
+
+  // ⑤ developer brief for one advisory: { id, name, version, ecosystem }
+  '/api/ai/vuln': {
+    expensive: true,
+    fn: async (body) => {
+      requireAI()
+      return explainVuln(groq, body)
+    },
+  },
+
   '/api/ai/search': {
     expensive: true,
     fn: async (body) => {

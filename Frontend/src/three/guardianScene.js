@@ -416,14 +416,17 @@ const panelBodies = {
   },
 };
 
+// The five protected assets, in an arc centred behind the guardian (the camera looks at x ≈ -0.8).
+// Outer panels sit a little further back and turn toward the centre; the middle one is highest.
 const PANELS = [
   // name, status, x, y, z, rotY
-  ["CODE", "SCANNED", -9.4, 0.2, -4.5, 0.2],
-  ["COMPANY", "SECURE", -5.8, 3.0, -6, 0.16],
-  ["FINANCE", "PROTECTED", -2.0, 0.7, -5.5, 0.1],
-  ["WALLET", "GUARDED", -12.8, 3.3, -8.5, 0.26],
-  ["SERVERS", "ONLINE", -14.2, -0.5, -10.5, 0.3],
+  ["WALLET", "GUARDED", -11.2, 2.4, -6.6, 0.36],
+  ["CODE", "SCANNED", -6.6, -0.1, -5.2, 0.2],
+  ["COMPANY", "SECURE", -1.2, 3.9, -7.5, 0],
+  ["FINANCE", "PROTECTED", 4.0, -0.1, -5.2, -0.2],
+  ["SERVERS", "ONLINE", 8.8, 2.4, -6.6, -0.36],
 ];
+const PANEL_SCALE = 1.4; // bigger screens, readable from the hero shot
 
 /* =====================================================================
    Geometry helpers
@@ -786,6 +789,7 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
     const group = new THREE.Group();
     group.position.set(x, y, z);
     group.rotation.y = ry;
+    group.scale.setScalar(PANEL_SCALE);
     scene.add(group);
     const W = 3.6, H = 2.4;
 
@@ -814,7 +818,7 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
     panels.push({ group, faceMat, edgeMat, y, s: i * 1.7 });
 
     // data link: curved line from the panel to the guardian, with a pulse travelling along it
-    const start = new THREE.Vector3(x, y - H / 2, z);
+    const start = new THREE.Vector3(x, y - (H / 2) * PANEL_SCALE, z);
     const mid = start.clone().lerp(anchor, 0.5).add(new THREE.Vector3(0, -1.2, 1));
     const curve = new THREE.QuadraticBezierCurve3(start, mid, anchor);
     const line = new THREE.Line(
@@ -846,7 +850,8 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
     } else {
       m.scale.x = 0.5 + Math.random() * 1.8;
     }
-    m.position.set(-17 + Math.random() * 17, -2 + Math.random() * 8, -3.5 - Math.random() * 10);
+    // spread across the same centred band as the panels
+    m.position.set(-13 + Math.random() * 23, -2 + Math.random() * 8, -3.5 - Math.random() * 10);
     m.userData = { s: Math.random() * 6, y: m.position.y, spin: isCube ? 0.2 + Math.random() * 0.5 : 0 };
     scene.add(m);
     blocks.push(m);

@@ -8,9 +8,13 @@
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
     "start": "node --env-file-if-exists=.env src/server.js",
     "test": "node --test \"test/**/*.test.js\"",
-    "selfscan": "node scripts/selfscan.js"
+    "selfscan": "node scripts/selfscan.js",
+    "fix": "node cli/sentinalzero.js fix"
   },
   "engines": {
     "node": ">=22"
+  },
+  "bin": {
+    "sentinalzero": "cli/sentinalzero.js"
   }
 }

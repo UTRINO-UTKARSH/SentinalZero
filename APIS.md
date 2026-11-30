@@ -381,6 +381,8 @@ OpenAI-compatible API, called **only from the backend** (`GROQ_API_KEY` in `back
 | **① AI filter** (connects News → Package test) | `POST /api/ai/filter` | News items → per item `{is_threat, type, packages[{name, ecosystem, versions}], summary, confidence}` (2–4 items per prompt to stay under ~500 tokens, short ids, cached per item; if the rate limit is reached the rest is checked on the next refresh) | **npm/PyPI** (package must exist, else dropped) and **OSV** (is *your* version already listed?) |
 | **② Smart input parser** | `POST /api/ai/parse` | Any pasted text → `{packages[{name, version, ecosystem}]}` | **npm/PyPI**: name exists (case-corrected, e.g. React → react), version exists |
 | **③ Smart search** | `POST /api/ai/search` | A question + your package names → `{packages, topic, web_query, news_query, hn_query}` | Cleaned: no `site:` / `OR` / quotes; invalid names removed |
+| **⑤ Developer brief** (Reports › Package analysis › a vulnerability) | `POST /api/ai/vuln` | The advisory text (fetched from OSV by the server, never sent by the browser) → `{attack, affected_if[], how_to_check[{what, search}], workaround, fix_note}` | Each `search` must appear verbatim in the advisory or its listed functions, else it's dropped; versions must appear in the advisory; "upgrade to X" is moved from workaround to fix note |
+| **④ Report analysis** (Reports › Analytics) | `POST /api/ai/report` | Facts from a package test (most urgent packages first, whole lines until ~500 tokens) → `{risk_level, headline, summary, actions[{package, action}], explanations[{package, why}]}` | Every package must be in the facts and every version mentioned must be one the scan produced, else that sentence is dropped. Fix versions are computed from OSV, never by the model |
 
 **Early-warning statuses** (from ①, for packages in your stack):
 
@@ -431,6 +433,9 @@ The browser only talks to these (proxied by Vite at `/api` in development). Code
 | `POST /api/ai/filter` `{items, packages}` | Groq + npm/PyPI + OSV | Per-item AI verdicts and verified `suspects` (early warnings) |
 | `POST /api/ai/parse` `{text, ecosystem}` | Groq + npm/PyPI | Verified `packages` and `rejected` names |
 | `POST /api/ai/search` `{q, packages}` | Groq | Query `plan` for each source |
+| `POST /api/ai/report` `{appName, handles, total, vulnerable, packages}` | Groq | Executive summary + action plan for a package test (validated against the facts) |
+| `POST /api/fix-reports` `{project, mode, markdown, summary}` · `GET /api/fix-reports` · `GET /api/fix-report?id=` | — | Store / list / read reports uploaded by the CLI (`sentinalzero fix --upload`), shown in Reports › Code fixes. Token required; max 50 reports kept |
+| `POST /api/ai/vuln` `{id, name, version, ecosystem}` | OSV (advisory fetched by the server) + Groq | Developer brief for one advisory: what an attacker can do, when you're affected, code searches (`rg`) using only identifiers found in the advisory, workaround, fix note |
 | `POST /api/manifest` `{fileName, text}` | — | Every package in a lockfile/manifest, with `direct`, `dev`, `via`, ranges and warnings. Formats: package-lock.json (v1–v3), yarn.lock, pnpm-lock.yaml, package.json, requirements.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod, Cargo.lock, pom.xml, GitHub Actions workflows |
 | `POST /api/scan` `{packages, profile}` | npm, PyPI, OSV, EPSS, CISA KEV | Full package test: resolved versions, vulnerabilities (CVSS, EPSS, KEV), registry signals, priority 0–100, money at risk, compliance tags |
 | `GET /api/advisories?ecosystem=&severity=&affects=` | GitHub Advisories | Latest reviewed advisories (with `GITHUB_TOKEN` if set) |

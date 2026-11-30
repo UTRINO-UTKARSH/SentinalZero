@@ -69,6 +69,37 @@ function npmLock(json) {
         }),
       )
     }
+    // Hoisted indirect packages sit at the top of node_modules, so their path doesn't say who needs them:
+    // read it from the other entries' dependency lists (prefer a direct dependency as the parent)
+    const parents = new Map()
+    for (const [path, e] of Object.entries(json.packages)) {
+      const name = path ? (e.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length)) : null
+      if (!name) continue
+      for (const dep of Object.keys({ ...e.dependencies, ...e.optionalDependencies, ...e.peerDependencies })) {
+        if (!parents.has(dep)) parents.set(dep, [])
+        parents.get(dep).push(name)
+      }
+    }
+    const parentOf = (name) => {
+      const ps = parents.get(name) ?? []
+      return ps.find((n) => directNames.has(n)) ?? ps[0]
+    }
+    for (const p of list) {
+      if (p.direct !== false) continue
+      if (!p.via) {
+        const via = parentOf(p.name)
+        if (via) p.via = via
+      }
+      // full path from your package.json down to this one: express > body-parser > qs
+      const chain = [p.name]
+      let cur = p.via
+      while (cur && !chain.includes(cur) && chain.length < 8) {
+        chain.unshift(cur)
+        if (directNames.has(cur)) break
+        cur = parentOf(cur)
+      }
+      if (chain.length > 1) p.chain = chain
+    }
   } else if (json.dependencies) {
     // v1: nested tree
     const walk = (deps, parent) => {

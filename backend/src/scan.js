@@ -8,8 +8,11 @@
 import { assess, cleanProfile, totals } from './risk.js'
 import { cvss3Score, epss, epssAvailable, kev, severityFromScore } from './enrich.js'
 import { ECOSYSTEMS, MAX_PACKAGES, OSV_ECOSYSTEM } from './lockfiles.js'
-import { bySignalSeverity, registrySignals, resolveVersion } from './registry.js'
-import { compare, parse } from './semver.js'
+import { bySignalSeverity, npmInfo, pypiInfo, registrySignals, resolveVersion } from './registry.js'
+import { looseCompare, maxVersion } from './semver.js'
+import { describeCwe, MALICIOUS_FLAW } from './cwe.js'
+import { remediation } from './remedy.js'
+import { devGuide } from './devguide.js'
 import { mapLimit } from './verify.js'
 
 const NAME_OK = /^[@\w][\w.@/:+-]{0,213}$/
@@ -35,6 +38,7 @@ export function cleanPackages(list) {
       direct: p.direct === true ? true : p.direct === false ? false : null,
       dev: Boolean(p.dev),
       ...(typeof p.via === 'string' ? { via: p.via.slice(0, 214) } : {}),
+      ...(Array.isArray(p.chain) ? { chain: p.chain.filter((x) => NAME_OK.test(String(x))).slice(0, 8) } : {}),
       ...(typeof p.ref === 'string' ? { ref: p.ref.slice(0, 100) } : {}),
     })
     if (out.length >= MAX_PACKAGES) break
@@ -82,17 +86,89 @@ function osvVuln(id, fetchImpl) {
 const SEV = { CRITICAL: 'critical', HIGH: 'high', MODERATE: 'medium', MEDIUM: 'medium', LOW: 'low' }
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? '')) ? String(u) : null)
 
-export function normalizeOsv(v, pkgName) {
+// Every affected entry for this package. GitHub Advisories list one entry per release line
+// (log4j: 2.0–2.3.2, 2.4–2.12.4, 2.13–2.17.1…), so reading only the first gives the wrong fix.
+const entriesFor = (v, name) => {
+  const hits = (v?.affected ?? []).filter((a) => !a.package?.name || a.package.name.toLowerCase() === String(name).toLowerCase())
+  return hits.length ? hits : (v?.affected ?? []).slice(0, 1)
+}
+
+// All [introduced, fixed / last_affected) groups across the entries
+function groupsOf(entries) {
+  const all = []
+  for (const a of entries) {
+    for (const r of (a.ranges ?? []).filter((x) => x.type !== 'GIT')) {
+      let intro = null
+      for (const e of r.events ?? []) {
+        if (e.introduced !== undefined) intro = e.introduced
+        const end = e.fixed ?? e.last_affected
+        if (end !== undefined) {
+          all.push({ introduced: intro, fixed: e.fixed ?? null, lastAffected: e.last_affected ?? null })
+          intro = null
+        }
+      }
+      if (intro !== null) all.push({ introduced: intro, fixed: null, lastAffected: null })
+    }
+  }
+  return all
+}
+
+const contains = (g, version) => {
+  const afterStart = g.introduced == null || g.introduced === '0' || (looseCompare(version, g.introduced) ?? 0) >= 0
+  const beforeEnd = g.fixed ? (looseCompare(version, g.fixed) ?? -1) < 0 : g.lastAffected ? (looseCompare(version, g.lastAffected) ?? 0) <= 0 : true
+  return afterStart && beforeEnd
+}
+
+// Which affected range contains `version`? -> { introduced, fixed, lastAffected } or null.
+// The fix that matters is the one on YOUR release line, not the first one listed.
+export function rangeFor(entries, version) {
+  const all = groupsOf(Array.isArray(entries) ? entries : [entries].filter(Boolean))
+  if (!all.length) return null
+  if (version) {
+    const hit = all.find((g) => contains(g, version))
+    if (hit) return hit
+  }
+  // not inside any range (or unknown): the closest fix above the installed version, else the first range
+  const above = version ? all.filter((g) => g.fixed && (looseCompare(g.fixed, version) ?? -1) > 0) : []
+  return above.sort((a, b) => looseCompare(a.fixed, b.fixed) ?? 0)[0] ?? all[0]
+}
+
+const rangeText = (g) =>
+  !g ? null : `${g.introduced && g.introduced !== '0' ? `≥ ${g.introduced}` : 'all versions'}${g.fixed ? `, < ${g.fixed}` : g.lastAffected ? `, ≤ ${g.lastAffected}` : ' (no fix yet)'}`
+
+// Fix commits = the patch. From GIT ranges (repo + fixed commit) and references marked FIX.
+function patchesOf(v) {
+  const out = []
+  for (const a of v.affected ?? []) {
+    for (const r of a.ranges ?? []) {
+      if (r.type !== 'GIT' || !/^https:\/\/(github\.com|gitlab\.com)\//.test(r.repo ?? '')) continue
+      for (const e of r.events ?? []) if (e.fixed && /^[0-9a-f]{7,40}$/.test(e.fixed)) out.push(`${r.repo.replace(/\.git$/, '')}/commit/${e.fixed}`)
+    }
+  }
+  for (const ref of v.references ?? []) if (ref.type === 'FIX' && safeUrl(ref.url)) out.push(ref.url)
+  return [...new Set(out)].slice(0, 4)
+}
+
+// The code that carries the flaw, when the database names it (Go vulndb lists packages + functions;
+// some PyPI/npm records list affected functions)
+function codeOf(affected) {
+  const es = affected?.ecosystem_specific ?? {}
+  const out = []
+  for (const imp of es.imports ?? []) out.push({ module: imp.path, symbols: (imp.symbols ?? []).slice(0, 12) })
+  const fns = es.affected_functions ?? affected?.database_specific?.affected_functions
+  if (Array.isArray(fns) && fns.length) out.push({ module: affected.package?.name ?? '', symbols: fns.slice(0, 12) })
+  return out.slice(0, 6)
+}
+
+export function normalizeOsv(v, pkgName, version) {
   const malicious = v.id.startsWith('MAL-')
-  const affected = v.affected?.find((a) => a.package?.name === pkgName) ?? v.affected?.[0]
-  const fixed =
-    affected?.ranges
-      ?.filter((r) => r.type !== 'GIT')
-      .flatMap((r) => r.events)
-      .find((e) => e.fixed)?.fixed ?? null
+  const entries = entriesFor(v, pkgName)
+  const affected = entries[0]
+  const range = rangeFor(entries, version)
   const vector = (v.severity ?? []).find((s) => s.type === 'CVSS_V3')?.score ?? affected?.severity?.find((s) => s.type === 'CVSS_V3')?.score ?? null
   const cvss = vector ? cvss3Score(vector) : null
   const labelled = SEV[v.database_specific?.severity] ?? null
+  const cwes = (v.database_specific?.cwe_ids ?? []).map(describeCwe)
   return {
     id: v.id,
     aliases: v.aliases ?? [],
@@ -103,39 +179,29 @@ export function normalizeOsv(v, pkgName) {
     cvssVector: vector,
     cvssSeverity: severityFromScore(cvss),
     malicious,
-    fixed,
+    fixed: range?.fixed ?? null, // the fix on the installed version's release line
+    introduced: range?.introduced && range.introduced !== '0' ? range.introduced : null,
+    affectedRange: rangeText(range),
+    flaws: malicious ? [MALICIOUS_FLAW] : cwes,
+    patches: patchesOf(v),
+    code: uniqBy(entries.flatMap(codeOf), (c) => c.module).slice(0, 6),
     published: v.published ?? v.modified,
     url: `https://osv.dev/vulnerability/${encodeURIComponent(v.id)}`,
     references: (v.references ?? []).map((r) => safeUrl(r.url)).filter(Boolean).slice(0, 5),
   }
 }
 
-// Does an OSV record affect name@version? Evaluates the record's explicit version list and its
-// SEMVER / ECOSYSTEM ranges (introduced / fixed / last_affected). Unparseable versions count as affected.
+// Does an OSV record affect name@version? Explicit version list, or any range containing it.
 export function osvAffects(v, name, version) {
-  const target = parse(String(version ?? '').replace(/^v/, ''))
-  for (const a of v?.affected ?? []) {
-    if (a.package?.name && a.package.name.toLowerCase() !== name.toLowerCase()) continue
-    if ((a.versions ?? []).some((x) => x.replace(/^v/, '') === version)) return true
-    for (const r of a.ranges ?? []) {
-      if (r.type === 'GIT') continue
-      if (!target) return true
-      let start = null
-      for (const e of r.events ?? []) {
-        if (e.introduced !== undefined) start = e.introduced === '0' ? parse('0.0.0') : parse(e.introduced.replace(/^v/, ''))
-        const end = e.fixed ?? e.last_affected
-        if (end !== undefined && start) {
-          const ev = parse(end.replace(/^v/, ''))
-          const inside = compare(target, start) >= 0 && (!ev || (e.fixed !== undefined ? compare(target, ev) < 0 : compare(target, ev) <= 0))
-          if (inside) return true
-          start = null
-        }
-      }
-      if (start && compare(target, start) >= 0) return true // introduced with no fix yet
-    }
-  }
-  return false
+  const entries = (v?.affected ?? []).filter((a) => !a.package?.name || a.package.name.toLowerCase() === String(name).toLowerCase())
+  if (entries.some((a) => (a.versions ?? []).some((x) => x.replace(/^v/, '') === String(version).replace(/^v/, '')))) return true
+  const groups = groupsOf(entries)
+  if (!groups.length) return false
+  if (looseCompare(version, '0') == null) return true // can't compare: keep it
+  return groups.some((g) => contains(g, String(version).replace(/^v/, '')))
 }
+
+const uniqBy = (list, key) => [...new Map(list.map((x) => [key(x), x])).values()]
 
 const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, unknown: 4, none: 5 }
 
@@ -149,7 +215,16 @@ function dedupeAliases(vulns) {
       dup.aliases = [...new Set([...dup.aliases, ...ids])].filter((a) => a !== dup.id)
       dup.cvss ??= v.cvss
       dup.cvssVector ??= v.cvssVector
+      dup.cvssSeverity ??= v.cvssSeverity
       dup.malicious ||= v.malicious
+      if (dup.severity === 'unknown' && v.severity !== 'unknown') dup.severity = v.severity
+      dup.fixed ??= v.fixed
+      dup.introduced ??= v.introduced
+      dup.affectedRange ??= v.affectedRange
+      dup.flaws = uniqBy([...(dup.flaws ?? []), ...(v.flaws ?? [])], (f) => f.id)
+      dup.patches = [...new Set([...(dup.patches ?? []), ...(v.patches ?? [])])].slice(0, 4)
+      dup.code = uniqBy([...(dup.code ?? []), ...(v.code ?? [])], (c) => c.module).slice(0, 6)
+      dup.references = [...new Set([...dup.references, ...v.references])].slice(0, 6)
     } else kept.push({ ...v, aliases: [...v.aliases] })
   }
   return kept
@@ -202,8 +277,41 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
       }
     }),
   )
+  // Go's own advisories (GO-…) carry no severity; the GitHub copy (GHSA-…) usually does
+  const missing = [...new Set(Object.values(details).filter((d) => !d.database_specific?.severity && !(d.severity ?? []).length).flatMap((d) => (d.aliases ?? []).filter((a) => a.startsWith('GHSA-') && !details[a])))].slice(0, 80)
+  {
+    if (missing.length) onProgress(`Looking up severity for ${missing.length} advisories…`)
+    const extra = await mapLimit(missing, 8, async (id) => {
+      try {
+        return await osvVuln(id, fetchImpl)
+      } catch {
+        return null
+      }
+    })
+    const byId = new Map([...Object.values(details), ...extra.filter(Boolean)].filter((d) => d.database_specific?.severity).map((d) => [d.id, d]))
+    for (const base of Object.values(details)) {
+      if (base.database_specific?.severity) continue
+      const d = (base.aliases ?? []).map((a) => byId.get(a)).find(Boolean)
+      if (!d) continue
+      base.database_specific = { ...base.database_specific, severity: d.database_specific?.severity, cwe_ids: base.database_specific?.cwe_ids ?? d.database_specific?.cwe_ids }
+      if (!(base.severity ?? []).length && d.severity) base.severity = d.severity
+    }
+  }
   const relevant = (p, id) => p.ecosystem !== 'actions' || osvAffects(details[id], p.name, p.version)
-  const vulnsOf = new Map(testable.map((p, i) => [p, dedupeAliases(idLists[i].filter((id) => relevant(p, id)).map((id) => normalizeOsv(details[id], p.name)))]))
+  const vulnsOf = new Map(testable.map((p, i) => [p, dedupeAliases(idLists[i].filter((id) => relevant(p, id)).map((id) => normalizeOsv(details[id], p.name, p.version)))]))
+
+  // malware in an indirect package: look up the latest (clean) release so the fix plan can name it
+  await mapLimit(
+    testable.filter((p) => !p.latest && (p.ecosystem === 'npm' || p.ecosystem === 'pypi') && vulnsOf.get(p)?.some((v) => v.malicious)),
+    6,
+    async (p) => {
+      try {
+        p.latest = (await resolveVersion({ ...p, version: null, range: null }, fetchImpl)).latest
+      } catch {
+        /* registry unreachable: the plan says "remove" */
+      }
+    },
+  )
 
   // 3. EPSS + KEV for every CVE we found
   const cves = [...new Set([...vulnsOf.values()].flat().flatMap((v) => [v.id, ...v.aliases]).filter((x) => /^CVE-/.test(x)))]
@@ -243,8 +351,37 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
       .sort((a, b) => b.assessment.priority - a.assessment.priority)
     const priority = Math.max(vulns[0]?.assessment.priority ?? 0, signalPriority(signals))
     const status = vulns.length ? 'vulnerable' : signals.some((s) => s.severity === 'high' && !s.upcoming) ? 'suspicious' : 'clean'
-    return { ...base, status, vulns, priority }
+    return { ...base, status, vulns, priority, analysis: vulns.length ? analyse(base, vulns) : null }
   })
+  // 6. developer checklist for every vulnerable package (repo links come from the registry, cached)
+  await mapLimit(
+    results.filter((r) => r.analysis),
+    6,
+    async (r) => {
+      let info = null
+      try {
+        info = r.ecosystem === 'npm' ? await npmInfo(r.name, fetchImpl) : r.ecosystem === 'pypi' ? await pypiInfo(r.name, fetchImpl) : null
+      } catch {
+        /* links are optional */
+      }
+      // malware: prefer a clean release on the SAME major line (chalk 5.6.1 -> 5.6.2, not a breaking 6.x),
+      // published after the malicious one and not itself deprecated
+      if (info && r.vulns.some((v) => v.malicious) && r.analysis.unfixed === 0) {
+        const major = String(r.version).split('.')[0]
+        const badAt = info.versions[r.version]?.time ?? null
+        const same = Object.entries(info.versions)
+          .filter(([v, m]) => v.split('.')[0] === major && (looseCompare(v, r.version) ?? 0) > 0 && !m.deprecated && !/-/.test(v) && (!badAt || !m.time || m.time > badAt))
+          .map(([v]) => v)
+        const best = maxVersion(same)
+        const otherFixes = r.vulns.filter((v) => !v.malicious).map((v) => v.fixed)
+        if (best && otherFixes.every((f) => !f || (looseCompare(best, f) ?? -1) >= 0)) {
+          r.analysis.safeVersion = best
+          r.analysis.remedy = remediation(r, best)
+        }
+      }
+      r.analysis.dev = devGuide(r, r.vulns, r.analysis, info)
+    },
+  )
   results.sort((a, b) => b.priority - a.priority || Number(Boolean(b.direct)) - Number(Boolean(a.direct)) || a.name.localeCompare(b.name))
   return { at: new Date(now).toISOString(), results, summary: summarize(results, profile), warnings, profile }
 }
@@ -270,5 +407,34 @@ function summarize(results, profile) {
     signals: count((r) => r.signals.some((s) => s.severity !== 'low')),
     errors: count((r) => r.status === 'error'),
     moneyAtRisk: money ? { ...money, low: Math.min(money.low, money.cappedAt), high: Math.min(money.high, money.cappedAt) } : null,
+  }
+}
+
+// One package's verdict: the lowest version that fixes every known issue on its release line, how many
+// issues that fixes, what kinds of flaws it has, and how to apply the fix in this ecosystem.
+export function analyse(r, vulns) {
+  const malicious = vulns.some((v) => v.malicious)
+  const real = vulns.filter((v) => !v.malicious)
+  const unfixed = real.filter((v) => !v.fixed)
+  let target = maxVersion(real.map((v) => v.fixed))
+  if (malicious) {
+    // malware: any clean newer release (the registry's latest), never the compromised one
+    const clean = r.latest && r.latest !== r.version ? r.latest : null
+    target = clean && (!target || (looseCompare(clean, target) ?? 0) > 0) ? clean : target ?? clean
+  }
+  const flaws = new Map()
+  for (const v of vulns) for (const f of v.flaws ?? []) flaws.set(f.id, { ...f, count: (flaws.get(f.id)?.count ?? 0) + 1 })
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }
+  for (const v of vulns) counts[v.severity in counts ? v.severity : 'unknown']++
+  return {
+    safeVersion: target,
+    fixesAll: Boolean(target) && unfixed.length === 0,
+    fixable: real.length - unfixed.length + (malicious && target ? 1 : 0),
+    unfixed: unfixed.length,
+    counts,
+    flaws: [...flaws.values()].sort((a, b) => b.count - a.count),
+    patches: [...new Set(vulns.flatMap((v) => v.patches ?? []))].slice(0, 6),
+    code: uniqBy(vulns.flatMap((v) => v.code ?? []), (c) => c.module).slice(0, 8),
+    remedy: remediation(r, target, { malicious: malicious && !target }),
   }
 }

@@ -273,3 +273,34 @@ test('parseDuration reads Groq reset headers', async () => {
   assert.equal(parseDuration('3'), 3000)
   assert.equal(parseDuration(null), null)
 })
+
+test('④ explainReport: keeps only packages and versions that are in the facts', async () => {
+  const { explainReport } = await import('../src/ai.js')
+  const groq = fakeGroq({
+    risk_level: 'critical',
+    headline: 'Malware in chalk 5.6.1 and exploited log4j',
+    summary: 'Upgrade chalk to 5.6.2 now. Also move to 9.9.9 for safety.', // 9.9.9 is invented -> summary dropped
+    actions: [
+      { package: 'chalk', action: 'Upgrade chalk to 5.6.2 and rotate secrets' },
+      { package: 'left-pad', action: 'Remove it' }, // not in the facts
+      { package: 'lodash', action: 'Upgrade lodash to 4.99.0' }, // invented version
+    ],
+    explanations: [{ package: 'chalk', why: 'The release steals crypto by rewriting wallet addresses' }],
+  })
+  const r = await explainReport(groq, {
+    appName: 'Wallet',
+    handles: ['wallet'],
+    total: 10,
+    vulnerable: 2,
+    packages: [
+      { name: 'chalk', version: '5.6.1', priority: 100, issues: 1, malware: true, safeVersion: '5.6.2', flaws: ['Embedded malicious code'] },
+      { name: 'lodash', version: '4.17.20', priority: 30, issues: 4, safeVersion: '4.17.21' },
+    ],
+  })
+  assert.equal(r.risk_level, 'critical')
+  assert.equal(r.summary, '')
+  assert.deepEqual(r.actions.map((a) => a.package), ['chalk'])
+  assert.equal(r.explanations.length, 1)
+  assert.match(groq.calls[0].user, /chalk@5\.6\.1 \| direct \| p100 \| 1 issues \| MALWARE/)
+  await assert.rejects(explainReport(groq, { packages: [] }), (e) => e.status === 400)
+})

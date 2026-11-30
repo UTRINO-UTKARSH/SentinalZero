@@ -288,3 +288,62 @@ test('guard: token, origin allow-list and rate limits', () => {
   t += 60_000 // a minute later the bucket has refilled
   guard(ok, '/api/scan', { expensive: true })
 })
+
+/* ---------------- analytics: correct fix per release line, remediation, package verdict ---------------- */
+
+test('rangeFor picks the fix on the installed release line (log4j lists one entry per line)', async () => {
+  const { normalizeOsv } = await import('../src/scan.js')
+  const rec = {
+    id: 'GHSA-log4shell',
+    summary: 'Remote code execution in log4j',
+    database_specific: { severity: 'CRITICAL', cwe_ids: ['CWE-502', 'CWE-917'] },
+    references: [{ type: 'FIX', url: 'https://github.com/apache/logging-log4j2/pull/608' }, { type: 'WEB', url: 'javascript:alert(1)' }],
+    affected: [
+      { package: { name: 'org.apache.logging.log4j:log4j-core' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '2.0-beta9' }, { fixed: '2.3.2' }] }] },
+      { package: { name: 'org.apache.logging.log4j:log4j-core' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '2.4' }, { fixed: '2.12.4' }] }] },
+      { package: { name: 'org.apache.logging.log4j:log4j-core' }, ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '2.13.0' }, { fixed: '2.17.1' }] }] },
+    ],
+  }
+  const v = normalizeOsv(rec, 'org.apache.logging.log4j:log4j-core', '2.14.1')
+  assert.equal(v.fixed, '2.17.1') // not 2.3.2 (that would be a downgrade)
+  assert.equal(v.introduced, '2.13.0')
+  assert.equal(v.affectedRange, '≥ 2.13.0, < 2.17.1')
+  assert.deepEqual(v.flaws.map((f) => f.name), ['Deserialization of untrusted data', 'Expression language injection'])
+  assert.deepEqual(v.patches, ['https://github.com/apache/logging-log4j2/pull/608'])
+  assert.equal(normalizeOsv(rec, 'org.apache.logging.log4j:log4j-core', '2.10.0').fixed, '2.12.4')
+})
+
+test('remediation: the right fix for each ecosystem and install type', async () => {
+  const { remediation } = await import('../src/remedy.js')
+  assert.equal(remediation({ name: 'lodash', ecosystem: 'npm', direct: true }, '4.17.21').command, 'npm install lodash@4.17.21 --save-exact')
+  assert.match(remediation({ name: 'chalk', ecosystem: 'npm', direct: true, dev: true }, '5.6.2').command, /--save-dev/)
+  const ind = remediation({ name: 'qs', ecosystem: 'npm', direct: false, via: 'express' }, '6.14.0')
+  assert.equal(ind.kind, 'override')
+  assert.equal(ind.command, 'npm install express@latest')
+  assert.match(ind.snippet, /"overrides"[\s\S]*"qs": "6.14.0"/)
+  assert.match(remediation({ name: 'org.apache.logging.log4j:log4j-core', ecosystem: 'maven' }, '2.17.1').snippet, /<artifactId>log4j-core<\/artifactId>\s*<version>2.17.1<\/version>/)
+  assert.equal(remediation({ name: 'golang.org/x/net', ecosystem: 'go' }, '0.17.0').command, 'go get golang.org/x/net@v0.17.0 && go mod tidy')
+  assert.equal(remediation({ name: 'tokio', ecosystem: 'cargo' }, '1.8.4').command, 'cargo update -p tokio --precise 1.8.4')
+  assert.equal(remediation({ name: 'tj-actions/changed-files', ecosystem: 'actions' }, '46.0.1').kind, 'pin')
+  assert.equal(remediation({ name: 'x', ecosystem: 'npm', direct: true }, null, { malicious: true }).kind, 'remove')
+})
+
+test('analyse: the safe version fixes every issue; malware moves to the clean latest', async () => {
+  const { analyse } = await import('../src/scan.js')
+  const r = { name: 'lodash', version: '4.17.15', ecosystem: 'npm', direct: true, latest: '4.17.21' }
+  const a = analyse(r, [
+    { severity: 'high', fixed: '4.17.19', flaws: [{ id: 'CWE-1321', name: 'Prototype pollution' }] },
+    { severity: 'high', fixed: '4.17.21', flaws: [{ id: 'CWE-94', name: 'Code injection' }] },
+    { severity: 'medium', fixed: '4.17.21', flaws: [{ id: 'CWE-1321', name: 'Prototype pollution' }] },
+  ])
+  assert.equal(a.safeVersion, '4.17.21')
+  assert.equal(a.fixesAll, true)
+  assert.equal(a.flaws[0].name, 'Prototype pollution')
+  assert.equal(a.flaws[0].count, 2)
+  assert.equal(a.remedy.command, 'npm install lodash@4.17.21 --save-exact')
+  const m = analyse({ name: 'chalk', version: '5.6.1', ecosystem: 'npm', direct: true, latest: '5.6.2' }, [{ severity: 'critical', malicious: true, fixed: null, flaws: [] }])
+  assert.equal(m.safeVersion, '5.6.2')
+  const none = analyse({ name: 'jwt-go', version: '3.2.0', ecosystem: 'go', direct: true }, [{ severity: 'high', fixed: null, flaws: [] }])
+  assert.equal(none.safeVersion, null)
+  assert.equal(none.remedy.kind, 'no-fix')
+})

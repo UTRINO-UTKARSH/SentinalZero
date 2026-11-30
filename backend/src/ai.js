@@ -375,3 +375,159 @@ export async function planSearch(groq, question, stack) {
   }
   return { plan, model, cached }
 }
+
+/* =========================================================================
+   ④ Report analysis: an executive summary + action plan for a package test
+   The facts (versions, fixes, counts) come from the scan; the model only explains and prioritises them,
+   and anything it names that isn't in the facts is dropped.
+   ========================================================================= */
+
+const REPORT_SYSTEM = `Security analyst for a fintech/crypto app. ${UNTRUSTED}
+Input: facts from a dependency scan, one line per package: name@version | role | priority 0-100 | issues | flags | flaw types | safe version.
+Write for an engineering lead. Use only the facts; never invent packages, versions or CVEs.
+Output: {"risk_level":"critical|high|medium|low","headline":"max 14 words","summary":"max 60 words","actions":[{"package":"name","action":"max 22 words"}] (max 5, most urgent first),"explanations":[{"package":"name","why":"max 25 words, plain language: what an attacker could do"}] (max 4)}`
+
+const RISK = new Set(['critical', 'high', 'medium', 'low'])
+
+export function reportFacts(input, budgetChars = Infinity) {
+  const pkgs = (Array.isArray(input?.packages) ? input.packages : []).slice(0, 12)
+  const line = (p) =>
+    [
+      `${str(p.name, 80)}@${str(String(p.version ?? '?'), 30)}`,
+      p.direct === false ? `indirect${p.via ? ` via ${str(p.via, 60)}` : ''}` : p.dev ? 'dev' : 'direct',
+      `p${Math.round(Number(p.priority) || 0)}`,
+      `${Number(p.issues) || 0} issues`,
+      [p.malware && 'MALWARE', p.kev && 'EXPLOITED-KEV', p.critical && `${p.critical} critical`].filter(Boolean).join(' ') || '-',
+      (Array.isArray(p.flaws) ? p.flaws : []).slice(0, 3).map((f) => str(f, 40)).join(', ') || '-',
+      p.safeVersion ? `safe ${str(String(p.safeVersion), 30)}` : p.malware ? 'remove' : 'no fix',
+    ].join(' | ')
+  const head = `App: ${str(input?.appName ?? 'app', 60)}; handles: ${(input?.handles ?? []).map((h) => str(h, 20)).join(', ') || 'unknown'}; ${Number(input?.total) || 0} packages tested, ${Number(input?.vulnerable) || 0} vulnerable.`
+  // whole lines only, most important first, until the prompt budget (~500 tokens) is full
+  const kept = []
+  let size = head.length
+  for (const p of pkgs) {
+    const l = line(p)
+    if (size + l.length + 1 > budgetChars) break
+    kept.push(p)
+    size += l.length + 1
+  }
+  return {
+    text: [head, ...kept.map(line)].join('\n'),
+    names: new Set(kept.map((p) => String(p.name).toLowerCase())),
+    versions: new Set(kept.flatMap((p) => [p.version, p.safeVersion].filter(Boolean).map(String))),
+  }
+}
+
+// a sentence may only mention versions that appear in the facts
+const versionsOk = (text, versions) => (String(text).match(/\b\d+\.\d+(?:\.\d+)*(?:[-.][\w.]+)?\b/g) ?? []).every((v) => versions.has(v))
+
+export async function explainReport(groq, input) {
+  const facts = reportFacts(input, groq.userBudgetChars ? groq.userBudgetChars(REPORT_SYSTEM) : Infinity)
+  if (!facts.names.size) throw new HttpError(400, 'No findings to explain')
+  const { data, model, cached } = await groq.json({ system: REPORT_SYSTEM, user: facts.text, maxTokens: 450 })
+  const known = (n) => facts.names.has(String(n ?? '').toLowerCase())
+  const clean = (list, field, max) =>
+    (Array.isArray(list) ? list : [])
+      .filter((a) => a && known(a.package) && typeof a[field] === 'string' && versionsOk(a[field], facts.versions))
+      .slice(0, max)
+      .map((a) => ({ package: str(a.package, 80), [field]: str(a[field], 200) }))
+  return {
+    risk_level: RISK.has(data.risk_level) ? data.risk_level : null,
+    headline: versionsOk(data.headline, facts.versions) ? str(data.headline, 120) : '',
+    summary: versionsOk(data.summary, facts.versions) ? str(data.summary, 500) : '',
+    actions: clean(data.actions, 'action', 5),
+    explanations: clean(data.explanations, 'why', 4),
+    model,
+    cached,
+  }
+}
+
+/* =========================================================================
+   ⑤ Developer brief for ONE advisory: exploit conditions, how to check your code, workaround
+   The server fetches the advisory from OSV itself. Every code identifier the model suggests searching
+   for must appear in the advisory text (or its listed functions), so nothing is invented.
+   ========================================================================= */
+
+const VULN_SYSTEM = `Explain one security advisory to the developer who uses the package. ${UNTRUSTED}
+Input: package, installed version, advisory title and text, known vulnerable functions.
+Use only the advisory text. If it does not say something, return [] or null for that field.
+Output: {"attack":"what an attacker can do, max 30 words","affected_if":["condition under which an app is exploitable, max 20 words"] (max 3),"how_to_check":[{"what":"max 15 words","search":"a function, method, option or config key copied EXACTLY from the text"}] (max 3),"workaround":"mitigation if you cannot upgrade, max 35 words, or null","fix_note":"what the text says about the fix or upgrade, max 25 words, or null"}`
+
+const ADVISORY_ID = /^[A-Z][A-Za-z0-9]*-[A-Za-z0-9._:-]{2,60}$/
+const advisoryCache = new Map()
+
+async function fetchAdvisory(id, fetchImpl) {
+  const hit = advisoryCache.get(id)
+  if (hit && Date.now() - hit.at < 6 * 3_600_000) return hit.data
+  const res = await fetchImpl(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15_000) })
+  if (res.status === 404) throw new HttpError(404, `Advisory ${id} not found`)
+  if (!res.ok) throw new HttpError(502, `OSV responded ${res.status}`)
+  const data = await res.json()
+  advisoryCache.set(id, { at: Date.now(), data })
+  if (advisoryCache.size > 500) advisoryCache.delete(advisoryCache.keys().next().value)
+  return data
+}
+
+const SEARCH_OK = /^[A-Za-z_$][\w$.:/-]{1,60}$/
+const GLOB = { npm: '-g "*.{js,jsx,ts,tsx,mjs,cjs}" -g "!node_modules"', pypi: '-g "*.py"', maven: '-g "*.java" -g "*.kt"', go: '-g "*.go"', cargo: '-g "*.rs"', actions: '.github/workflows' }
+const rgEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// A search that finds real usage, not every mention: "http2.Server.MaxConcurrentStreams" -> the last part;
+// a function name (template, merge) -> calls only ("template("); constants/types/options -> whole word
+export function searchKind(search, what = '') {
+  const term = /[./:]/.test(search) ? search.split(/[./:]/).filter(Boolean).pop() : search
+  const property = /option|key|propert|config|setting|header|flag|param|field|attribute|variable|environment/i.test(what) || /^_|__/.test(term) || /^[a-z]+_[a-z_]+$/.test(term)
+  return { term, kind: !property && /^[a-z$][\w$]*$/.test(term) ? 'call' : 'word' } // camelCase / lower-case name = a function call
+}
+
+export function searchCommand(search, ecosystem, what = '') {
+  const { term, kind } = searchKind(search, what)
+  const fn = kind === 'call'
+  const pattern = fn ? `\\b${rgEscape(term)}\\s*\\(` : `\\b${rgEscape(term)}\\b`
+  return `rg -n "${pattern}" ${GLOB[ecosystem]}`
+}
+
+export async function explainVuln(groq, input, fetchImpl = fetch) {
+  const id = String(input?.id ?? '')
+  if (!ADVISORY_ID.test(id)) throw new HttpError(400, 'Bad advisory id')
+  const name = cleanName(input?.name) ?? str(input?.name, 214)
+  const ecosystem = ['npm', 'pypi', 'maven', 'go', 'cargo', 'actions'].includes(input?.ecosystem) ? input.ecosystem : 'npm'
+  const version = str(String(input?.version ?? ''), 40)
+  const adv = await fetchAdvisory(id, fetchImpl)
+
+  const symbols = (adv.affected ?? []).flatMap((a) => [
+    ...(a.ecosystem_specific?.imports ?? []).flatMap((i) => i.symbols ?? []),
+    ...(a.ecosystem_specific?.affected_functions ?? []),
+  ])
+  const text = `${adv.summary ?? ''}\n${(adv.details ?? '').split('\n---')[0]}`.replace(/\n{3,}/g, '\n\n').trim()
+  const system = VULN_SYSTEM
+  const budget = groq.userBudgetChars ? groq.userBudgetChars(system) : 1500
+  const head = `Package: ${name}@${version} (${ecosystem})\nAdvisory: ${id}\nVulnerable functions: ${symbols.slice(0, 10).join(', ') || 'not listed'}\nText:\n`
+  const user = head + text.slice(0, Math.max(200, budget - head.length))
+  const { data, model, cached } = await groq.json({ system, user, maxTokens: 450 })
+
+  // facts the answer may use: identifiers and versions that appear in the advisory itself
+  const haystack = `${text}\n${symbols.join('\n')}`
+  const versions = new Set(haystack.match(/\b\d+\.\d+(?:\.\d+)*(?:[-.][\w.]+)?\b/g) ?? [])
+  const okText = (s, max) => (typeof s === 'string' && s.trim() && versionsOk(s, versions) ? str(s, max) : null)
+  const checks = (Array.isArray(data.how_to_check) ? data.how_to_check : [])
+    .filter((c) => c && SEARCH_OK.test(String(c.search ?? '')) && haystack.includes(c.search))
+    .slice(0, 3)
+    .map((c) => ({
+      what: okText(c.what, 120) ?? `Search for ${c.search}`,
+      search: c.search,
+      command: searchCommand(c.search, ecosystem, c.what),
+    }))
+  return {
+    id,
+    attack: okText(data.attack, 240),
+    affectedIf: (Array.isArray(data.affected_if) ? data.affected_if : []).map((c) => okText(c, 160)).filter(Boolean).slice(0, 3),
+    checks,
+    // "Upgrade to X" is the fix, not a workaround: move it to fixNote unless the text offers more
+    workaround: /^\s*(upgrade|update|bump)\b[^,;]*$/i.test(String(data.workaround ?? '')) ? null : okText(data.workaround, 280),
+    fixNote: okText(data.fix_note, 200) ?? (/^\s*(upgrade|update|bump)\b/i.test(String(data.workaround ?? '')) ? okText(data.workaround, 200) : null),
+    truncated: text.length > budget - head.length,
+    model,
+    cached,
+  }
+}
