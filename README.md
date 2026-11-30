@@ -8,7 +8,7 @@ Hackathon theme: **Build on web data** (sponsored by **Scrapingdog**)
 
 ## 1. The idea in 10 lines
 
-1. You upload your app's list of software packages (for example `package.json` or `requirements.txt`).
+1. YOU UPLOAD your app's list of software packages (for example `package.json` or `requirements.txt`).
 2. New security flaws are found in packages like these every day.
 3. Official databases (like NVD) are slow to list them, sometimes by days or weeks.
 4. Meanwhile, people are already talking about the flaw on GitHub, blogs, Reddit and X.
