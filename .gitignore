@@ -1,1 +1,6 @@
 node_modules
+
+# secrets: never commit real keys (templates like .env.example are fine)
+.env
+.env.*
+!.env.example
