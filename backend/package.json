@@ -1,0 +1,15 @@
+{
+  "name": "sentinalzero-backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "SentinalZero API: keeps the Scrapingdog key server-side and turns its results into threat signals.",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,76 +1,162 @@
-﻿import { useEffect, useState } from 'react'
-import Header from '../components/Header'
-import Summary from '../components/Summary'
-import ThreatList from '../components/ThreatList'
-import ThreatDetail from '../components/ThreatDetail'
-import AuditLog from '../components/AuditLog'
-import { getApp, getThreats, parseManifest } from '../lib/api'
+﻿// Dashboard shell: vertical sidebar + the active section (News, Package test, Vulnerability reports).
+import { useState } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Icon } from '../components/ui'
+import { useWorkspace, WorkspaceProvider } from '../lib/workspace'
 
 export default function Dashboard() {
-  const [app, setApp] = useState(null)
-  const [uploaded, setUploaded] = useState(null) // { name, dependencies } from a user upload
-  const [threats, setThreats] = useState([])
-  const [selectedId, setSelectedId] = useState(null)
-  const [error, setError] = useState(null)
+  return (
+    <WorkspaceProvider>
+      <Shell />
+    </WorkspaceProvider>
+  )
+}
 
-  useEffect(() => {
-    getApp().then(setApp)
-  }, [])
+const NAV = [
+  {
+    section: 'Monitor',
+    items: [{ to: 'news', label: 'News & signals', icon: 'news', hint: 'Community chatter and advisories' }],
+  },
+  {
+    section: 'Analysis',
+    items: [
+      { to: 'packages', label: 'Package test', icon: 'package', hint: 'Check your dependencies' },
+      { to: 'reports', label: 'Vulnerability reports', icon: 'report', hint: 'What affects you, and the fix' },
+    ],
+  },
+]
 
-  const deps = uploaded?.dependencies ?? app?.dependencies
-
-  useEffect(() => {
-    if (!deps) return
-    getThreats(deps).then((list) => {
-      setThreats(list)
-      setSelectedId(list[0]?.id ?? null)
-    })
-  }, [deps])
-
-  async function handleUpload(file) {
-    try {
-      const text = await file.text()
-      const json = JSON.parse(text)
-      setUploaded({ name: json.name || file.name, file: file.name, dependencies: parseManifest(text) })
-      setError(null)
-    } catch {
-      setError(`Couldn't read ${file.name}. Upload a valid package.json.`)
-    }
+function Shell() {
+  const [open, setOpen] = useState(false)
+  const { pathname } = useLocation()
+  const [lastPath, setLastPath] = useState(pathname)
+  // close the mobile drawer whenever the route changes
+  if (lastPath !== pathname) {
+    setLastPath(pathname)
+    setOpen(false)
   }
 
-  if (!app) return <div className="grid min-h-screen place-items-center bg-slate-950 text-slate-500">Loading…</div>
-
-  const selected = threats.find((t) => t.id === selectedId)
-
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-200">
-      <Header
-        appName={uploaded?.name ?? app.name}
-        manifestName={uploaded?.file ?? app.manifest}
-        depCount={Object.keys(deps).length}
-        onUpload={handleUpload}
-        onReset={uploaded ? () => setUploaded(null) : null}
-        error={error}
-      />
+    <div className="min-h-screen bg-[#08080a] text-zinc-200">
+      {/* faint red glow, matching the landing page */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(225,29,46,0.10),transparent_65%)]" />
 
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
-        {!uploaded && (
-          <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-4 py-2 text-sm text-sky-300">
-            Demo: replaying the Sept 2025 npm hijack of <code>chalk</code> and <code>debug</code> against a sample crypto
-            wallet app. Money and timing figures are illustrative.
-          </div>
-        )}
+      {/* mobile top bar */}
+      <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-white/[0.07] bg-[#08080a]/90 px-4 py-3 backdrop-blur lg:hidden">
+        <button onClick={() => setOpen(true)} className="rounded-lg p-1.5 text-zinc-300 hover:bg-white/5" aria-label="Open menu">
+          <Icon name="menu" className="h-5 w-5" />
+        </button>
+        <Logo />
+      </div>
 
-        <Summary threats={threats} />
+      {open && <div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={() => setOpen(false)} />}
 
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-          <div className="space-y-6">
-            <ThreatList threats={threats} selectedId={selectedId} onSelect={setSelectedId} />
-            <AuditLog threats={threats} />
-          </div>
-          <ThreatDetail threat={selected} />
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-white/[0.07] bg-[#0b0b0d] transition-transform lg:translate-x-0 ${
+          open ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <Sidebar />
+      </aside>
+
+      <main className="relative lg:pl-72">
+        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
+          <Outlet />
         </div>
       </main>
     </div>
+  )
+}
+
+function Logo() {
+  return (
+    <Link to="/" className="flex items-center gap-2.5 font-bold text-white">
+      <span className="grid h-8 w-8 place-items-center rounded-full bg-red-600 shadow-lg shadow-red-600/30">
+        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="white" strokeWidth="2.2">
+          <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
+          <path d="M8 12h2l1.5-3 2 6 1.5-3h1" />
+        </svg>
+      </span>
+      <span className="text-lg">
+        sentinal<span className="text-red-500">zero</span>
+      </span>
+    </Link>
+  )
+}
+
+function Sidebar() {
+  const ws = useWorkspace()
+  const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
+
+  return (
+    <>
+      <div className="px-5 pb-4 pt-5">
+        <Logo />
+      </div>
+
+      {/* workspace card */}
+      <div className="mx-4 rounded-xl border border-white/[0.07] bg-white/[0.03] p-3">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Workspace</div>
+        <div className="mt-1 truncate font-semibold text-white">{ws.appName}</div>
+        <div className="mt-0.5 flex items-center justify-between text-xs text-zinc-500">
+          <span>{ws.packages.length} packages</span>
+          <NavLink to="packages" className="text-red-400 hover:text-red-300">
+            Edit
+          </NavLink>
+        </div>
+      </div>
+
+      <nav className="mt-5 flex-1 space-y-6 overflow-y-auto px-3">
+        {NAV.map((group) => (
+          <div key={group.section}>
+            <div className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">{group.section}</div>
+            <ul className="space-y-1">
+              {group.items.map((item) => (
+                <li key={item.to}>
+                  <NavLink
+                    to={item.to}
+                    className={({ isActive }) =>
+                      `group flex items-start gap-3 rounded-xl px-3 py-2.5 transition ${
+                        isActive ? 'bg-red-600/10 text-white ring-1 ring-red-500/30' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <span className={`mt-0.5 ${isActive ? 'text-red-400' : 'text-zinc-500 group-hover:text-zinc-300'}`}>
+                          <Icon name={item.icon} className="h-[18px] w-[18px]" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between text-sm font-medium">
+                            {item.label}
+                            {item.to === 'reports' && vulnerable > 0 && (
+                              <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-bold text-white">{vulnerable}</span>
+                            )}
+                          </span>
+                          <span className="block text-[11px] text-zinc-500">{item.hint}</span>
+                        </span>
+                      </>
+                    )}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="space-y-3 border-t border-white/[0.07] p-4">
+        <div className="flex items-center gap-2 text-xs text-zinc-400">
+          <span className="relative flex h-2 w-2">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+          </span>
+          Live sources: OSV · GitHub · Hacker News
+        </div>
+        <Link to="/" className="flex items-center gap-2 text-xs text-zinc-500 hover:text-white">
+          <Icon name="home" className="h-3.5 w-3.5" /> Back to site
+        </Link>
+      </div>
+    </>
   )
 }

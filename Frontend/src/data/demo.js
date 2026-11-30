@@ -209,3 +209,10 @@ export const threats = [
 ]
 
 export const AGENTS = ['Scout', 'Analyst', 'Risk', 'Verifier', 'Responder']
+
+// Starting workspace for the dashboard (the user can replace it in Package test).
+export const DEMO_WORKSPACE = {
+  appName: demoApp.name,
+  packages: Object.entries(demoApp.dependencies).map(([name, version]) => ({ name, version, ecosystem: 'npm' })),
+  scan: null,
+}

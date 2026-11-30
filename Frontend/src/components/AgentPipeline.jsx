@@ -23,11 +23,11 @@ export default function AgentPipeline({ outputs }) {
   return (
     <div>
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Agent investigation</h3>
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Agent investigation</h3>
         <button
           onClick={() => setStep(0)}
           disabled={running}
-          className="rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:border-emerald-500 hover:text-emerald-400 disabled:opacity-40"
+          className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:border-emerald-500 hover:text-emerald-400 disabled:opacity-40"
         >
           {running ? 'Investigating…' : '▶ Replay'}
         </button>
@@ -40,28 +40,28 @@ export default function AgentPipeline({ outputs }) {
               key={name}
               className={`flex gap-3 rounded-lg border p-3 transition ${
                 state === 'done'
-                  ? 'border-slate-800 bg-slate-900'
+                  ? 'border-white/[0.07] bg-zinc-900'
                   : state === 'active'
                     ? 'border-emerald-500/50 bg-emerald-500/5'
-                    : 'border-slate-800/50 opacity-40'
+                    : 'border-white/[0.07]/50 opacity-40'
               }`}
             >
               <span
                 className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-bold ${
                   state === 'done'
-                    ? 'bg-emerald-500 text-slate-950'
+                    ? 'bg-emerald-500 text-zinc-950'
                     : state === 'active'
                       ? 'animate-pulse bg-emerald-500/30 text-emerald-300'
-                      : 'bg-slate-800 text-slate-500'
+                      : 'bg-zinc-800 text-zinc-500'
                 }`}
               >
                 {state === 'done' ? '✓' : i + 1}
               </span>
               <div className="min-w-0">
-                <div className="text-sm font-medium text-slate-100">
-                  {name} <span className="font-normal text-slate-500">· {ROLE[name]}</span>
+                <div className="text-sm font-medium text-zinc-100">
+                  {name} <span className="font-normal text-zinc-500">· {ROLE[name]}</span>
                 </div>
-                <div className="mt-0.5 text-sm text-slate-400">
+                <div className="mt-0.5 text-sm text-zinc-400">
                   {state === 'done' ? outputs[name] : state === 'active' ? 'Working…' : 'Waiting'}
                 </div>
               </div>

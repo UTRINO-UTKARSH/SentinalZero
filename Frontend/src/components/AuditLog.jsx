@@ -21,22 +21,22 @@ export default function AuditLog({ threats }) {
   }, [threats])
 
   return (
-    <Card title="Audit log" right={<span className="text-xs text-slate-500">SHA-256 hash chain</span>}>
+    <Card title="Audit log" right={<span className="text-xs text-zinc-500">SHA-256 hash chain</span>}>
       <ol className="space-y-2">
         {chain.map((e, i) => (
-          <li key={e.hash} className="rounded-lg border border-slate-800 bg-slate-950/50 p-2.5">
+          <li key={e.hash} className="rounded-lg border border-white/[0.07] bg-zinc-950/50 p-2.5">
             <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-600">#{i + 1}</span>
-              <span className="font-mono text-slate-400">{e.investigation}</span>
-              <span className="ml-auto text-slate-500">{e.agent}</span>
+              <span className="text-zinc-600">#{i + 1}</span>
+              <span className="font-mono text-zinc-400">{e.investigation}</span>
+              <span className="ml-auto text-zinc-500">{e.agent}</span>
             </div>
-            <div className="mt-0.5 text-sm text-slate-200">{e.action}</div>
-            <div className="mt-1 truncate font-mono text-[10px] text-slate-600" title={e.hash}>
+            <div className="mt-0.5 text-sm text-zinc-200">{e.action}</div>
+            <div className="mt-1 truncate font-mono text-[10px] text-zinc-600" title={e.hash}>
               {e.hash}
             </div>
           </li>
         ))}
-        {chain.length === 0 && <li className="text-sm text-slate-500">No investigations yet.</li>}
+        {chain.length === 0 && <li className="text-sm text-zinc-500">No investigations yet.</li>}
       </ol>
     </Card>
   )
