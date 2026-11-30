@@ -14,9 +14,26 @@ async function forward(request) {
   if (!backend || !token) return json(500, { error: 'Server is missing SZ_BACKEND_URL or SZ_API_TOKEN (Vercel → Settings → Environment Variables)' })
 
   const url = new URL(request.url)
-  // same-origin only: other websites can't use this proxy (and the token it adds)
+  // same-origin only: other websites can't use this proxy (and the token it adds).
+  // Compare with the host the browser used (x-forwarded-host): inside Vercel, request.url can carry the
+  // deployment's internal hostname instead of the public domain.
   const origin = request.headers.get('origin')
-  if (origin && origin !== url.origin) return json(403, { error: 'Cross-origin requests are not allowed' })
+  if (origin) {
+    const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host).split(',')[0].trim()
+    let originHost = null
+    try {
+      originHost = new URL(origin).host
+    } catch {
+      /* "null" or garbage origin */
+    }
+    if (originHost !== host) return json(403, { error: 'Cross-origin requests are not allowed' })
+  }
+
+  // vercel.json rewrites /api/<path> to /api/proxy?__path=<path> (Vercel's file routing alone only matches one level)
+  const sub = url.searchParams.get('__path')
+  url.searchParams.delete('__path')
+  const path = sub != null ? `/api/${sub}` : url.pathname
+  if (!/^\/api(\/[\w.-]+)*$/.test(path) || path.includes('..')) return json(400, { error: 'Bad path' })
 
   const headers = { Accept: 'application/json', 'X-SZ-Token': token }
   const type = request.headers.get('content-type')
@@ -32,7 +49,7 @@ async function forward(request) {
   }
 
   try {
-    const r = await fetch(backend + url.pathname + url.search, { method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(55_000) })
+    const r = await fetch(backend + path + url.search, { method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(55_000) })
     const out = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
     for (const h of ['content-type', 'retry-after']) if (r.headers.get(h)) out.set(h, r.headers.get(h))
     return new Response(await r.arrayBuffer(), { status: r.status, headers: out })

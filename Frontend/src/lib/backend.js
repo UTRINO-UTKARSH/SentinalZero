@@ -9,9 +9,15 @@ async function call(path, init) {
   }
   const isJson = res.headers.get('content-type')?.includes('application/json')
   const body = isJson ? await res.json().catch(() => ({})) : {}
-  // Vite's dev proxy answers 502 (plain text) when nothing is listening on the backend port
-  if (!isJson && (res.status === 502 || res.status === 504))
-    throw new Error('SentinalZero backend is not running (start it: cd backend && npm run dev)')
+  // A plain-text 502/504 comes from the proxy in front of the backend, not from the backend itself
+  if (!isJson && (res.status === 502 || res.status === 504)) {
+    throw new Error(
+      import.meta.env.DEV
+        ? 'SentinalZero backend is not running (start it: cd backend && npm run dev)'
+        : 'The backend took too long to answer — it may be waking up from sleep. Try again in a minute.',
+    )
+  }
+  if (!isJson && res.status === 404) throw new Error(`API route not found (${path.split('?')[0]}) — the /api proxy is misconfigured`)
   if (!res.ok) throw Object.assign(new Error(body.error ?? `backend responded ${res.status}`), { status: res.status, meta: body.scrapingdog })
   return body
 }
