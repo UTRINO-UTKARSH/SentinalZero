@@ -7,6 +7,7 @@ const Dashboard = lazy(() => import('./Pages/Dashboard'))
 const News = lazy(() => import('./Pages/dashboard/News'))
 const PackageTest = lazy(() => import('./Pages/dashboard/PackageTest'))
 const Reports = lazy(() => import('./Pages/dashboard/Reports'))
+const Docs = lazy(() => import('./Pages/Docs'))
 
 export default function App() {
   return (
@@ -14,6 +15,7 @@ export default function App() {
       <Suspense fallback={<div className="min-h-screen bg-black" />}>
         <Routes>
           <Route path="/" element={<Home />} />
+          <Route path="/docs" element={<Docs />} />
           <Route path="/dashboard" element={<Dashboard />}>
             <Route index element={<Navigate to="news" replace />} />
             <Route path="news" element={<News />} />

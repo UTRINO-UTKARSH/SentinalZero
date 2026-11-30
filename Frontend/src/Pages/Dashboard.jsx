@@ -166,6 +166,13 @@ function Sidebar() {
         <Icon name="home" className="h-4 w-4" />
         Back to home
       </Link>
+      <Link
+        to="/docs"
+        className="mx-4 -mt-2 mb-4 flex items-center gap-2 rounded-xl px-3 py-1.5 text-sm text-zinc-400 transition hover:bg-white/[0.04] hover:text-white"
+      >
+        <span aria-hidden>📘</span>
+        Docs &amp; how to use
+      </Link>
 
       <SidebarSearch />
 

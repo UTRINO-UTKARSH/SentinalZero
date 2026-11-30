@@ -76,7 +76,7 @@ function Nav() {
       <div className="mx-auto hidden gap-7 text-sm text-white/80 md:flex">
         <a href="#how" className="hover:text-white">How it works</a>
         <Link to="/dashboard" className="hover:text-white">Dashboard</Link>
-        <a href="#docs" className="hover:text-white">Docs</a>
+        <Link to="/docs" className="hover:text-white">Docs</Link>
         <a href="#about" className="hover:text-white">About</a>
       </div>
       <div className="ml-auto flex gap-2 md:ml-0">
