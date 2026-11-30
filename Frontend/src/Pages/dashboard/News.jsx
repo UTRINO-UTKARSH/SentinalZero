@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Card, CredibilityBar, Empty, Icon, PageHeader, SeverityBadge, Spinner, Tag } from '../../components/ui'
 import { analyzeSource, CREDIBILITY, getNews } from '../../lib/news'
 import { timeAgo } from '../../lib/format'
@@ -28,16 +28,20 @@ export default function News() {
   const [source, setSource] = useState('All')
   const [mineOnly, setMineOnly] = useState(false)
 
+  const lastReload = useRef(0)
   const key = `${query}|${reload}`
   const loading = result.key !== key
 
   useEffect(() => {
     let alive = true
-    getNews({ query, packages }).then((r) => alive && setResult({ key, ...r }))
+    // only the fetch triggered by the Refresh button bypasses the backend cache (it costs credits)
+    const fresh = reload !== lastReload.current
+    lastReload.current = reload
+    getNews({ query, packages, fresh }).then((r) => alive && setResult({ key, ...r }))
     return () => {
       alive = false
     }
-  }, [key, query, packages])
+  }, [key, query, packages, reload])
 
   const counts = useMemo(() => {
     const c = { All: result.items.length }

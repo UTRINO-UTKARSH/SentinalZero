@@ -69,12 +69,13 @@ export class Scrapingdog {
   }
 
   // path: 'google' | 'google_news' | 'x/post' | 'scrape'. Returns { data, cached }.
-  async call(path, params, { json = true } = {}) {
+  // fresh=true skips a cached result (used by the Refresh button) but still updates the cache.
+  async call(path, params, { json = true, fresh = false } = {}) {
     if (!this.configured) throw new HttpError(503, 'No Scrapingdog API key is set on the server')
 
     const id = `${path}?${new URLSearchParams(params)}` // no api_key: results are shared across keys
     const hit = this.cache.get(id)
-    if (hit && Date.now() - hit.at < this.ttl) return { data: await hit.promise, cached: true }
+    if (hit && Date.now() - hit.at < this.ttl && !fresh) return { data: await hit.promise, cached: true }
 
     const promise = this.#withRotation(path, params, json, COST[path] ?? 5)
     this.cache.set(id, { at: Date.now(), promise })

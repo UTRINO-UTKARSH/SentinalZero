@@ -47,9 +47,15 @@ function Shell() {
           <Icon name="menu" className="h-5 w-5" />
         </button>
         <Logo />
+        <Link
+          to="/"
+          className="ml-auto flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+        >
+          <Icon name="home" className="h-3.5 w-3.5" /> Home
+        </Link>
       </div>
 
-      {open && <div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={() => setOpen(false)} />}
+      {open &&<div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={() => setOpen(false)} />}
 
       <aside
         className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-white/[0.07] bg-[#0b0b0d] transition-transform lg:translate-x-0 ${
@@ -93,6 +99,15 @@ function Sidebar() {
       <div className="px-5 pb-4 pt-5">
         <Logo />
       </div>
+
+      <Link
+        to="/"
+        className="mx-4 mb-4 flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-sm font-medium text-zinc-300 transition hover:border-red-500/40 hover:bg-red-600/10 hover:text-white"
+      >
+        <span aria-hidden>←</span>
+        <Icon name="home" className="h-4 w-4" />
+        Back to home
+      </Link>
 
       {/* workspace card */}
       <div className="mx-4 rounded-xl border border-white/[0.07] bg-white/[0.03] p-3">
@@ -153,9 +168,6 @@ function Sidebar() {
           </span>
           Live sources: OSV · GitHub · Hacker News
         </div>
-        <Link to="/" className="flex items-center gap-2 text-xs text-zinc-500 hover:text-white">
-          <Icon name="home" className="h-3.5 w-3.5" /> Back to site
-        </Link>
       </div>
     </>
   )

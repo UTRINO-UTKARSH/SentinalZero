@@ -28,7 +28,9 @@ const routes = {
       .filter((s) => PKG.test(s))
       .slice(0, 8)
     const freshness = qs.get('freshness') ?? 'm'
-    return getSignals(sd, { q, packages, freshness, maxXEnrich: MAX_X_ENRICH })
+    const ecosystem = qs.get('ecosystem') === 'pypi' ? 'pypi' : 'npm'
+    const fresh = qs.get('fresh') === '1' // Refresh button: bypass the cache (costs credits)
+    return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh })
   },
 
   // GET /api/evidence?url=https://github.com/...

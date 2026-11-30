@@ -74,8 +74,14 @@ function sampleSignals(query) {
 
 // Scrapingdog (Google Search over GitHub/Reddit/X, Google News, X Post Scraper) through the backend.
 // Returns { items, meta, error }; on failure, items are clearly-labelled samples.
-export async function communitySignals(query, packages) {
-  const qs = new URLSearchParams({ q: query, packages: packages.map((p) => p.name).join(',') })
+export async function communitySignals(query, packages, { fresh = false } = {}) {
+  const pypi = packages.filter((p) => p.ecosystem === 'pypi').length
+  const qs = new URLSearchParams({
+    q: query,
+    packages: packages.map((p) => p.name).join(','),
+    ecosystem: pypi > packages.length / 2 ? 'pypi' : 'npm', // the stack's main ecosystem
+  })
+  if (fresh) qs.set('fresh', '1')
   try {
     const { items, meta } = await apiGet(`/api/signals?${qs}`)
     // every Scrapingdog call failed (e.g. budget reached): keep the feed useful with samples
@@ -94,7 +100,7 @@ export function analyzeSource(url) {
 const looksLikePackage = (q) => /^@?[\w.-]+(\/[\w.-]+)?$/.test(q)
 
 // Returns { items, errors } — one failing source never empties the whole feed.
-export async function getNews({ query = '', packages = [] }) {
+export async function getNews({ query = '', packages = [], fresh = false }) {
   const q = query.trim()
   const sources = [
     ['Hacker News', () => (q ? hackerNews(q) : defaultHackerNews())],
@@ -120,7 +126,7 @@ export async function getNews({ query = '', packages = [] }) {
   ]
 
   const [community, ...settled] = await Promise.all([
-    communitySignals(q, packages),
+    communitySignals(q, packages, { fresh }),
     ...sources.map(([, fn]) => fn().then(
       (v) => ({ ok: true, v }),
       (e) => ({ ok: false, e }),
