@@ -196,48 +196,21 @@ Cut down from 7 to **5 core agents** so the build fits a hackathon:
 
 ## 12. APIs used in the app
 
-This table lists every external API the code calls today. Update it whenever an API is added or removed.
+**Full details — use case, parameters, fields read, cost, limits and code location for every API — are in [APIS.md](APIS.md).**
 
-### Scrapingdog (via our backend)
-The Scrapingdog key stays on the server (`backend/.env`). The browser only calls our own `/api/*` routes.
-
-| Scrapingdog API | Endpoint | Credits / call | Where it's used | What for |
-|---|---|---|---|---|
-| **Google Search API** | `GET https://api.scrapingdog.com/google` | 5 | `backend/src/signals.js` → `GET /api/signals` | One `site:`-restricted search over **GitHub, Reddit and X** for early chatter about the user's packages or search (`query`, `tbs` for freshness). Also reads `discussion_and_forums` results. |
-| **Google News Search API** | `GET https://api.scrapingdog.com/google_news` | 5 | `backend/src/signals.js` → `GET /api/signals` | Security **news and blog** coverage for the same search. |
-| **X Post Scraper API** | `GET https://api.scrapingdog.com/x/post` | 5 | `backend/src/signals.js`, `backend/src/evidence.js` | Likes, views, author and follower count for X posts found by search, used for the **credibility** score. Also reads a post when it's analyzed. |
-| **Web Scraping API** | `GET https://api.scrapingdog.com/scrape` (`dynamic=false`) | 1 | `backend/src/evidence.js` → `GET /api/evidence` | **Analyze source** button: fetches a GitHub issue, Reddit thread or blog post and extracts `package@version` mentions, CVE/GHSA/MAL IDs and red-flag terms. |
-
-Scrapingdog has no Reddit API and no X *search* API, so Reddit and X posts are found through Google Search with `site:` filters.
-
-| **Account API** | `GET https://api.scrapingdog.com/account` | free | `backend/src/scrapingdog.js` (`refreshAccounts`) | Checks each key's remaining credits at startup, every `SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES`, and on `/api/health?refresh=1`. |
-
-**Multiple API keys:** put several keys in `SCRAPINGDOG_API_KEYS` (comma-separated) in `backend/.env`.
-- Calls go to the key with the most credits left (or the least used today).
-- If a key is invalid (`401`), out of credits (`402`/`403`) or rate-limited (`429`), that same request is retried on the next key, and the bad key is set aside (24 h, 6 h or 60 s respectively).
-- A bad request (`400`, `404`…) is not retried, since another key wouldn't help.
-
-**Credit safety:**
-- Identical requests are cached and shared across keys (`SCRAPINGDOG_CACHE_MINUTES`, default 30).
-- Calls stop at a daily budget **per key** (`SCRAPINGDOG_DAILY_CREDIT_LIMIT`).
-- Only `SCRAPINGDOG_MAX_X_ENRICH` X posts are enriched per search.
-- One uncached News search costs about 10 credits, plus 5 for each X post enriched.
-
-### Public APIs (called from the browser, no key needed)
-| API | Endpoint | Where it's used | What for |
+| API | Provider | Use case | Cost |
 |---|---|---|---|
-| **OSV.dev** | `POST https://api.osv.dev/v1/querybatch`, `GET https://api.osv.dev/v1/vulns/{id}` | `Frontend/src/lib/sources.js` → Package test, Reports | Official vulnerability and **malware** records for exact package versions (npm, PyPI). |
-| **GitHub Advisory Database** | `GET https://api.github.com/advisories` | `Frontend/src/lib/sources.js` → News, Reports › Official sources | Latest GitHub-reviewed advisories. Limited to 60 requests/hour without a token. |
-| **npm registry** | `GET https://registry.npmjs.org/{name}/latest` | `Frontend/src/lib/sources.js` → Package test | Latest version, to resolve unversioned packages and flag outdated ones. |
-| **PyPI** | `GET https://pypi.org/pypi/{name}/json` | `Frontend/src/lib/sources.js` → Package test | Same, for Python packages. |
-| **Hacker News (Algolia)** | `GET https://hn.algolia.com/api/v1/search`, `/search_by_date` | `Frontend/src/lib/sources.js` → News | Community discussion of packages and security incidents. |
+| Google Search API | Scrapingdog | Early chatter about your packages on GitHub, Reddit and X | 5 credits |
+| Google News Search API | Scrapingdog | Security news and blog coverage | 5 credits |
+| X Post Scraper API | Scrapingdog | Likes, views and author reach for X posts (credibility) | 5 credits |
+| Web Scraping API | Scrapingdog | "Analyze source": extract versions, CVE IDs and red flags from a page | 1 credit |
+| Account API | Scrapingdog | Remaining credits per key, for the key pool | free |
+| OSV.dev | Google / OpenSSF | Vulnerabilities and malware for exact package versions | free |
+| GitHub Advisory Database | GitHub | Official reviewed advisories | free (60/hour) |
+| npm registry / PyPI | npm / PSF | Latest versions | free |
+| Hacker News search | Algolia | Developer community discussion | free |
 
-### Our backend routes
-| Route | Calls | Returns |
-|---|---|---|
-| `GET /api/health` | Account API (only with `?refresh=1`) | Key pool status: number of keys, how many are active, credits used today and remaining per key (keys shown as `…last4` only) |
-| `GET /api/signals?q=&packages=a,b&freshness=d\|w\|m\|y` | Google Search, Google News Search, X Post Scraper | Normalised community signals: source, title, snippet, url, time, credibility, engagement |
-| `GET /api/evidence?url=` | Web Scraping API (or X Post Scraper for x.com links) | Extracted package versions, advisory IDs, red flags and key excerpts |
+Scrapingdog is called only from the backend (the key stays in `backend/.env`); the public APIs are called from the browser.
 
 ---
 

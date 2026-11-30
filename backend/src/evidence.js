@@ -2,7 +2,7 @@
 //   - Web Scraping API (/scrape, 1 credit) for blogs, GitHub issues, Reddit threads
 //   - X Post Scraper API (/x/post, 5 credits) for x.com / twitter.com status links
 import { HttpError } from './scrapingdog.js'
-import { tweetIdFrom } from './signals.js'
+import { isGoogleRedirect, resolveRedirect, tweetIdFrom } from './signals.js'
 
 const RED_FLAGS = [
   'malware', 'malicious', 'obfuscated', 'compromised', 'hijack', 'backdoor', 'postinstall', 'preinstall',
@@ -54,6 +54,13 @@ export async function analyzeSource(sd, rawUrl) {
     throw new HttpError(400, 'Invalid url')
   }
   if (!/^https?:$/.test(url.protocol)) throw new HttpError(400, 'Only http(s) URLs can be analyzed')
+
+  // Google redirect links: try to resolve (free); never spend credits scraping Google's bot-check page
+  if (isGoogleRedirect(url.href)) {
+    const real = await resolveRedirect(url.href, sd.fetch)
+    if (isGoogleRedirect(real)) throw new HttpError(422, "Google didn't reveal the real link for this result. Open it in your browser instead.")
+    url = new URL(real)
+  }
 
   const tweetId = tweetIdFrom(url.href)
   if (tweetId) {

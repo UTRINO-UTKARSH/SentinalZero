@@ -30,7 +30,8 @@ const routes = {
     const freshness = qs.get('freshness') ?? 'm'
     const ecosystem = qs.get('ecosystem') === 'pypi' ? 'pypi' : 'npm'
     const fresh = qs.get('fresh') === '1' // Refresh button: bypass the cache (costs credits)
-    return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh })
+    const page = Math.min(Math.max(Number.parseInt(qs.get('page') ?? '0', 10) || 0, 0), 9) // 0-based, max 10 pages
+    return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh, page })
   },
 
   // GET /api/evidence?url=https://github.com/...

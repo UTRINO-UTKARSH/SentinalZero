@@ -82,8 +82,9 @@ export async function latestVersion(pkg) {
 
 const GH_ECOSYSTEM = { npm: 'npm', pypi: 'pip' }
 
-export async function githubAdvisories({ ecosystem, affects, severity, perPage = 30 } = {}) {
+export async function githubAdvisories({ ecosystem, affects, severity, perPage = 30, page = 0 } = {}) {
   const q = new URLSearchParams({ per_page: String(perPage), sort: 'published', direction: 'desc' })
+  if (page > 0) q.set('page', String(page + 1)) // GitHub pages are 1-based
   if (ecosystem) q.set('ecosystem', GH_ECOSYSTEM[ecosystem] ?? ecosystem)
   if (affects) q.set('affects', affects)
   if (severity) q.set('severity', severity)
@@ -108,13 +109,27 @@ export async function githubAdvisories({ ecosystem, affects, severity, perPage =
 
 /* ---------------- Hacker News ---------------- */
 
-// Stories matching ALL the words. recent=true sorts newest first (skipping stories with no traction);
-// otherwise sorted by relevance.
-export async function hackerNews(query, { recent = false, limit = 25 } = {}) {
-  const q = new URLSearchParams({ query, tags: 'story', hitsPerPage: String(limit) })
+const STOPWORDS = new Set(
+  'a an and are as at be by can do does for from has have how i in is it its me my of on or should so that the this to was what when where which who why will with you your 2024 2025 2026 2027 safe use using latest new news'.split(' '),
+)
+
+// Questions like "is lodash safe to use in 2026" -> "lodash"
+export function keywords(query) {
+  const words = query.toLowerCase().split(/[^\w@./-]+/).filter(Boolean)
+  const kept = words.filter((w) => !STOPWORDS.has(w))
+  return kept.length ? kept : words
+}
+
+// recent=true: newest first (skipping stories with no traction). Otherwise most relevant first.
+// Short queries must match every word; longer ones match any keyword (ranked by how many match).
+// Returns { items, hasMore }.
+export async function hackerNews(query, { recent = false, limit = 25, page = 0 } = {}) {
+  const words = keywords(query)
+  const q = new URLSearchParams({ query: words.join(' '), tags: 'story', hitsPerPage: String(limit), page: String(page) })
+  if (words.length > 2) q.set('optionalWords', words.join(' '))
   if (recent) q.set('numericFilters', 'points>2')
   const d = await getJSON(`https://hn.algolia.com/api/v1/${recent ? 'search_by_date' : 'search'}?${q}`)
-  return d.hits
+  const items = d.hits
     .filter((h) => h.title)
     .map((h) => ({
       id: `hn-${h.objectID}`,
@@ -128,6 +143,7 @@ export async function hackerNews(query, { recent = false, limit = 25 } = {}) {
       comments: h.num_comments,
       live: true,
     }))
+  return { items, hasMore: page + 1 < (d.nbPages ?? 0) }
 }
 
 // DOMParser builds an inert document: no scripts or onerror handlers run, unlike innerHTML.

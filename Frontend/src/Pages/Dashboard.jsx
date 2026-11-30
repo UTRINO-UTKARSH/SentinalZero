@@ -1,6 +1,6 @@
 ﻿// Dashboard shell: vertical sidebar + the active section (News, Package test, Vulnerability reports).
 import { useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Icon } from '../components/ui'
 import { useWorkspace, WorkspaceProvider } from '../lib/workspace'
 
@@ -90,6 +90,32 @@ function Logo() {
   )
 }
 
+// Search from any dashboard page: opens News with the results (?q=…)
+function SidebarSearch() {
+  const navigate = useNavigate()
+  const [q, setQ] = useState('')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!q.trim()) return
+        navigate(`/dashboard/news?q=${encodeURIComponent(q.trim())}`)
+        setQ('')
+      }}
+      className="mx-4 mb-4 flex items-center gap-2 rounded-xl border border-white/10 bg-black/40 px-3 py-2 focus-within:border-red-500/50"
+    >
+      <Icon name="search" className="h-4 w-4 shrink-0 text-zinc-500" />
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Search news, packages, CVEs…"
+        aria-label="Search news, packages and CVEs"
+        className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-zinc-500"
+      />
+    </form>
+  )
+}
+
 function Sidebar() {
   const ws = useWorkspace()
   const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
@@ -108,6 +134,8 @@ function Sidebar() {
         <Icon name="home" className="h-4 w-4" />
         Back to home
       </Link>
+
+      <SidebarSearch />
 
       {/* workspace card */}
       <div className="mx-4 rounded-xl border border-white/[0.07] bg-white/[0.03] p-3">

@@ -62,23 +62,35 @@ export function isGoogleRedirect(url) {
   return GOOGLE_REDIRECT.test(url ?? '')
 }
 
-const redirectCache = new Map()
+const redirectCache = new Map() // url -> { out, at }
+const RETRY_FAILED_MS = 10 * 60_000
 
 // Follow one Google redirect hop and return the target (plain HTTP, costs no Scrapingdog credits).
-// Only google.com redirect URLs are ever fetched here.
+// Only google.com redirect URLs are ever fetched here. Best effort: Google sometimes answers with a
+// "Verifying your request" bot check (HTTP 200, no Location). We don't try to get past it; the item
+// keeps the Google link, which works fine when a person clicks it. Failures are retried later.
 export async function resolveRedirect(url, fetchImpl = fetch) {
   if (!isGoogleRedirect(url)) return url
-  if (redirectCache.has(url)) return redirectCache.get(url)
+  const hit = redirectCache.get(url)
+  if (hit && (hit.out !== url || Date.now() - hit.at < RETRY_FAILED_MS)) return hit.out
   let out = url
   try {
     const res = await fetchImpl(url, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) })
     const loc = res.headers.get('location')
     if (loc && /^https?:\/\//i.test(loc) && !isGoogleRedirect(loc)) out = loc
   } catch {
-    /* keep the redirect link: it still works when clicked */
+    /* keep the redirect link */
   }
-  redirectCache.set(url, out)
+  redirectCache.set(url, { out, at: Date.now() })
   return out
+}
+
+// Run fn over items, at most `limit` at a time (gentle on Google, fewer bot checks)
+async function eachLimit(items, limit, fn) {
+  let i = 0
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) await fn(items[i++])
+  }))
 }
 
 const UNIT_MS = { minute: 6e4, min: 6e4, hour: 36e5, day: 864e5, week: 6048e5, month: 2592e6, year: 31536e6 }
@@ -149,36 +161,58 @@ export function xCredibility(post) {
   return Math.round((0.4 + reach + (post.is_blue_verified ? 0.05 : 0)) * 100) / 100
 }
 
-export async function getSignals(sd, { q = '', packages = [], ecosystem = 'npm', freshness = 'm', maxXEnrich = 2, fresh = false }) {
+// Related searches Google offers, when present (shown under the results, like Google's own page)
+export function relatedFrom(data) {
+  const out = [
+    ...(data?.relatedSearches ?? data?.related_searches ?? []).map((r) => r.query ?? r),
+    ...(data?.peopleAlsoAskedFor ?? []).map((r) => r.question ?? r.title),
+  ]
+  return [...new Set(out.filter((s) => typeof s === 'string' && s.trim()))].slice(0, 8)
+}
+
+export async function getSignals(sd, { q = '', packages = [], ecosystem = 'npm', freshness = 'm', maxXEnrich = 2, fresh = false, page = 0 }) {
   const queries = buildQueries(q, packages, ecosystem)
   const tbs = FRESHNESS[freshness] ?? FRESHNESS.m
+  const pageParam = page > 0 ? page : undefined // Scrapingdog `page` is 0-based; omit for the first page
   const errors = []
   let cachedAll = null // true only if every successful call came from cache
 
   const [web, news] = await Promise.allSettled([
-    sd.call('google', { query: `${queries.search} ${COMMUNITY_SITES}`, tbs, country: 'us', language: 'en' }, { fresh }),
-    sd.call('google_news', { query: queries.news, tbs: queries.newsTbs, country: 'us', language: 'en' }, { fresh }),
+    sd.call('google', { query: `${queries.search} ${COMMUNITY_SITES}`, tbs, country: 'us', language: 'en', page: pageParam }, { fresh }),
+    sd.call('google_news', { query: queries.news, tbs: queries.newsTbs, country: 'us', language: 'en', page: pageParam }, { fresh }),
   ])
 
   const items = []
+  let related = []
+  let webCount = 0
+  let newsCount = 0
   if (web.status === 'fulfilled') {
-    items.push(...normalizeSearch(web.value.data))
+    const found = normalizeSearch(web.value.data)
+    webCount = found.length
+    items.push(...found)
+    related = relatedFrom(web.value.data)
     cachedAll = (cachedAll ?? true) && web.value.cached
   } else errors.push(`Google Search: ${web.reason.message}`)
   if (news.status === 'fulfilled') {
-    items.push(...normalizeNews(news.value.data))
+    const found = normalizeNews(news.value.data)
+    newsCount = found.length
+    items.push(...found)
     cachedAll = (cachedAll ?? true) && news.value.cached
   } else errors.push(`Google News: ${news.reason.message}`)
 
-  // Replace Google redirect links with the real page (free), then re-classify by the real host
-  await Promise.all(
-    items.map(async (item) => {
-      if (!isGoogleRedirect(item.url)) return
+  // Replace Google redirect links with the real page (free, best effort), then re-classify by the real host
+  await eachLimit(
+    items.filter((i) => isGoogleRedirect(i.url)),
+    3,
+    async (item) => {
       const real = await resolveRedirect(item.url, sd.fetch)
-      if (real === item.url) return
+      if (real === item.url) {
+        item.googleLink = true // couldn't resolve (Google bot check): clickable, but not analyzable
+        return
+      }
       item.url = real
       if (item.source !== 'News') item.source = sourceFromUrl(real)
-    }),
+    },
   )
 
   // Enrich the first few X posts with real engagement numbers
@@ -203,6 +237,9 @@ export async function getSignals(sd, { q = '', packages = [], ecosystem = 'npm',
   const unique = [...new Map(items.map((i) => [i.url, { ...i, live: true }])).values()]
   return {
     items: unique,
-    meta: { query: queries.search, newsQuery: queries.news, freshness, cached: Boolean(cachedAll), errors, ...sd.stats() },
+    related,
+    // a full page from either source suggests there is another page
+    hasMore: webCount >= 8 || newsCount >= 8,
+    meta: { query: queries.search, newsQuery: queries.news, freshness, page, cached: Boolean(cachedAll), errors, ...sd.stats() },
   }
 }

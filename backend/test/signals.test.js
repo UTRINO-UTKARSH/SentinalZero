@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { analyzeSource, extractClaims } from '../src/evidence.js'
 import { Scrapingdog } from '../src/scrapingdog.js'
-import { buildTerms, getSignals, parseWhen, sourceFromUrl } from '../src/signals.js'
+import { buildQueries, getSignals, normalizeSearch, parseWhen, resolveRedirect, sourceFromUrl } from '../src/signals.js'
 
 // Fake Scrapingdog: responses shaped like the documented examples. Records every call.
 function fakeFetch(calls) {
@@ -30,10 +30,48 @@ function fakeFetch(calls) {
   }
 }
 
-test('builds search terms', () => {
-  assert.match(buildTerms('chalk', []), /^"chalk" \(malware OR/)
-  assert.equal(buildTerms('npm worm tokens', []), 'npm worm tokens')
-  assert.match(buildTerms('', ['chalk', 'debug']), /^\("chalk" OR "debug"\)/)
+test('builds search + news queries (news never uses OR / quotes)', () => {
+  const pkg = buildQueries('chalk', [])
+  assert.match(pkg.search, /^"chalk" \(malware OR/)
+  assert.equal(pkg.news, 'chalk vulnerability')
+
+  assert.equal(buildQueries('npm worm tokens', []).search, 'npm worm tokens')
+
+  const watch = buildQueries('', ['chalk', 'debug'])
+  assert.match(watch.search, /^\("chalk" OR "debug"\) npm \(malware OR/) // "npm" anchors generic names
+  assert.equal(watch.news, 'npm malware')
+  assert.equal(buildQueries('', ['requests'], 'pypi').news, 'pypi malware')
+  for (const q of [pkg, watch]) assert.ok(!/ OR |"/.test(q.news))
+})
+
+test('live response shape: date field, redirect links classified by displayed_link, site suffix trimmed', () => {
+  const items = normalizeSearch({
+    organic_results: [
+      { title: 'Snyk vulnerability #37035 - GitHub', displayed_link: 'https://github.com › backstage › issues', snippet: 'lodash is...', date: 'Nov 20, 2026', link: 'https://github.com/backstage/backstage/issues/37035' },
+      { title: 'Repo insights - lodash - GitHub', displayed_link: 'https://github.com › lodash › lodash › insights', snippet: '...', date: '1 day ago', link: 'https://www.google.com/url?opi=1&url=CAESZ' },
+      { title: 'CVE on X: "CVE-2026-1"', displayed_link: 'https://x.com › CVEnew', snippet: '...', link: 'https://www.google.com/url?url=CAESX' },
+    ],
+  })
+  assert.equal(items[0].time.slice(0, 10), '2026-11-20')
+  assert.equal(items[0].title, 'Snyk vulnerability #37035')
+  assert.deepEqual(items.map((i) => i.source), ['GitHub', 'GitHub', 'X'])
+  assert.ok(items[1].time)
+})
+
+test('resolveRedirect follows one google.com hop only, and never fetches other hosts', async () => {
+  const seen = []
+  const fetchImpl = async (url, init) => {
+    seen.push(String(url))
+    assert.equal(init.redirect, 'manual')
+    return new Response(null, { status: 302, headers: { location: 'https://github.com/lodash/lodash/insights' } })
+  }
+  assert.equal(await resolveRedirect('https://www.google.com/url?url=CAESa', fetchImpl), 'https://github.com/lodash/lodash/insights')
+  assert.equal(await resolveRedirect('https://github.com/a', fetchImpl), 'https://github.com/a')
+  assert.equal(await resolveRedirect('https://evil.example/url?x', fetchImpl), 'https://evil.example/url?x')
+  assert.deepEqual(seen, ['https://www.google.com/url?url=CAESa'])
+
+  const broken = async () => new Response(null, { status: 302, headers: { location: 'javascript:alert(1)' } })
+  assert.equal(await resolveRedirect('https://www.google.com/url?url=CAESb', broken), 'https://www.google.com/url?url=CAESb')
 })
 
 test('classifies sources and parses dates', () => {
@@ -69,6 +107,55 @@ test('getSignals merges search, news and X enrichment; drops non-http links', as
 
   assert.equal(meta.creditsUsedToday, 15)
   assert.deepEqual(meta.errors, [])
+})
+
+test('getSignals resolves Google redirect links to the real page and re-labels the source', async () => {
+  const calls = []
+  const base = fakeFetch(calls)
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url)
+    if (u.hostname === 'www.google.com') return new Response(null, { status: 302, headers: { location: 'https://x.com/dev/status/42' } })
+    if (u.pathname === '/google')
+      return Response.json({ organic_results: [{ title: 't', displayed_link: 'https://x.com › dev', snippet: 's', link: 'https://www.google.com/url?url=CAESq' }] })
+    return base(url, init)
+  }
+  const sd = new Scrapingdog({ apiKey: 'k', fetchImpl })
+  const { items } = await getSignals(sd, { q: 'chalk', maxXEnrich: 1 })
+  const x = items.find((i) => i.source === 'X')
+  assert.equal(x.url, 'https://x.com/dev/status/42')
+  assert.equal(calls.find((c) => c.path === '/x/post').params.tweetId, '42') // enrichment works on the resolved link
+})
+
+test("Google bot check: link kept, flagged googleLink, and Analyze refuses it without spending credits", async () => {
+  const calls = []
+  const base = fakeFetch(calls)
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url)
+    if (u.hostname === 'www.google.com') return new Response('<title>Google</title>Verifying your request', { status: 200 })
+    if (u.pathname === '/google')
+      return Response.json({ organic_results: [{ title: 't', displayed_link: 'https://github.com › a', snippet: 's', link: 'https://www.google.com/url?url=CAESbot' }] })
+    return base(url, init)
+  }
+  const sd = new Scrapingdog({ apiKey: 'k', fetchImpl })
+  const { items } = await getSignals(sd, { q: 'chalk', maxXEnrich: 0 })
+  const g = items.find((i) => i.url.includes('CAESbot'))
+  assert.equal(g.source, 'GitHub') // still classified from displayed_link
+  assert.equal(g.googleLink, true)
+
+  const before = sd.stats().creditsUsedToday
+  await assert.rejects(analyzeSource(sd, 'https://www.google.com/url?url=CAESbot2'), (e) => e.status === 422)
+  assert.equal(sd.stats().creditsUsedToday, before)
+  assert.ok(!calls.some((c) => c.path === '/scrape'))
+})
+
+test('fresh=true bypasses the cache (Refresh button)', async () => {
+  const calls = []
+  const sd = new Scrapingdog({ apiKey: 'k', fetchImpl: fakeFetch(calls) })
+  await sd.call('google', { query: 'a' })
+  await sd.call('google', { query: 'a' })
+  assert.equal(calls.length, 1)
+  await sd.call('google', { query: 'a' }, { fresh: true })
+  assert.equal(calls.length, 2)
 })
 
 test('cache avoids paying twice; budget blocks overspend', async () => {

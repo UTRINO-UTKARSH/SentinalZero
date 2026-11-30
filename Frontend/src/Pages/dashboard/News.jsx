@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Button, Card, CredibilityBar, Empty, Icon, PageHeader, SeverityBadge, Spinner, Tag } from '../../components/ui'
-import { analyzeSource, CREDIBILITY, getNews } from '../../lib/news'
+import { analyzeSource, communitySignals, CREDIBILITY, fastSources, rankNews, relatedSearches } from '../../lib/news'
 import { timeAgo } from '../../lib/format'
 import { useWorkspace } from '../../lib/workspace'
 
 const SOURCES = ['All', 'GitHub', 'X', 'Reddit', 'News', 'Blog', 'Hacker News', 'GitHub Advisory']
+const MAX_PAGES = 10
 const compact = (n) => (n == null ? '—' : Intl.NumberFormat('en', { notation: 'compact' }).format(Number(n)))
 
 const SOURCE_STYLE = {
@@ -17,58 +19,93 @@ const SOURCE_STYLE = {
   News: { badge: 'N', cls: 'bg-red-500/15 text-red-300' },
 }
 
-const TAG_TONE = { 'Supply chain': 'red', Exploit: 'red', Vulnerability: 'amber', Release: 'green' }
+const TAG_TONE = { 'Supply chain': 'red', Attack: 'red', Exploit: 'red', Vulnerability: 'amber', Release: 'green' }
 
 export default function News() {
   const { packages } = useWorkspace()
-  const [input, setInput] = useState('')
-  const [query, setQuery] = useState('')
+  // the search lives in the URL (?q=…&page=2): shareable, Back works, the sidebar search can link here
+  const [params, setParams] = useSearchParams()
+  const query = (params.get('q') ?? '').trim()
+  const page = Math.min(Math.max(Number.parseInt(params.get('page') ?? '1', 10) || 1, 1), MAX_PAGES) - 1 // 0-based
+
+  const [input, setInput] = useState(query)
+  const [syncedQuery, setSyncedQuery] = useState(query)
+  if (syncedQuery !== query) {
+    // the query changed from outside (sidebar search, related search, Back button)
+    setSyncedQuery(query)
+    setInput(query)
+  }
+
   const [reload, setReload] = useState(0)
-  const [result, setResult] = useState({ key: null, items: [], errors: [], scrapingdog: null })
   const [source, setSource] = useState('All')
   const [mineOnly, setMineOnly] = useState(false)
+  const [sort, setSort] = useState('relevance')
+  const [showLow, setShowLow] = useState(false)
+  // results arrive in two parts: fast (HN + GitHub, ~1 s) and community (Scrapingdog, ~5-15 s)
+  const [data, setData] = useState({ key: null, fast: null, community: null })
 
   const lastReload = useRef(0)
-  const key = `${query}|${reload}`
-  const loading = result.key !== key
+  const key = `${query}|${page}|${reload}`
+  const current = data.key === key ? data : { fast: null, community: null }
+  const loadingFast = !current.fast
+  const loadingCommunity = !current.community
 
   useEffect(() => {
     let alive = true
     // only the fetch triggered by the Refresh button bypasses the backend cache (it costs credits)
     const fresh = reload !== lastReload.current
     lastReload.current = reload
-    getNews({ query, packages, fresh }).then((r) => alive && setResult({ key, ...r }))
+    const put = (part) => (value) =>
+      alive && setData((d) => (d.key === key ? { ...d, [part]: value } : { key, fast: null, community: null, [part]: value }))
+    fastSources({ query, page }).then(put('fast'))
+    communitySignals(query, packages, { fresh, page }).then(put('community'))
     return () => {
       alive = false
     }
-  }, [key, query, packages, reload])
+  }, [key, query, page, packages, reload])
+
+  const raw = useMemo(() => [...(current.fast?.items ?? []), ...(current.community?.items ?? [])], [current.fast, current.community])
+  const ranked = useMemo(() => rankNews(raw, { query, packages, sort }), [raw, query, packages, sort])
+  const all = useMemo(() => [...ranked.confident, ...ranked.low], [ranked])
 
   const counts = useMemo(() => {
-    const c = { All: result.items.length }
-    result.items.forEach((i) => (c[i.source] = (c[i.source] ?? 0) + 1))
+    const c = { All: all.length }
+    all.forEach((i) => (c[i.source] = (c[i.source] ?? 0) + 1))
     return c
-  }, [result.items])
+  }, [all])
 
-  const visible = result.items.filter((i) => (source === 'All' || i.source === source) && (!mineOnly || i.matched.length))
+  const keep = (i) => (source === 'All' || i.source === source) && (!mineOnly || i.matched.length)
+  const confident = ranked.confident.filter(keep)
+  const low = ranked.low.filter(keep)
 
   const mentions = useMemo(() => {
     const m = {}
-    result.items.forEach((i) => i.matched.forEach((p) => (m[p] = (m[p] ?? 0) + 1)))
+    all.forEach((i) => i.matched.forEach((p) => (m[p] = (m[p] ?? 0) + 1)))
     return Object.entries(m).sort((a, b) => b[1] - a[1])
-  }, [result.items])
+  }, [all])
 
-  const search = (q) => {
-    setInput(q)
-    setQuery(q.trim())
+  const errors = [...(current.fast?.errors ?? []), ...(current.community?.error ? [`Scrapingdog: ${current.community.error}`] : [])]
+  const hasMore = Boolean(current.fast?.hasMore || current.community?.hasMore) && page + 1 < MAX_PAGES
+  const related = relatedSearches(query, packages, current.community?.related ?? [])
+  const scrapingdogMeta = current.community ? { ...current.community.meta, fallback: Boolean(current.community.fallback) } : null
+
+  const go = (q, p = 1) => {
+    const next = {}
+    if (q) next.q = q
+    if (p > 1) next.page = String(p)
+    setParams(next)
+    setShowLow(false)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
+  const search = (q) => go(q.trim(), 1)
 
   return (
     <>
       <PageHeader
         title="News & signals"
-        subtitle="What the tech community is saying about packages, breaches and vulnerabilities — matched against the packages you use."
+        subtitle="What the tech community is saying about packages, breaches and vulnerabilities — matched against the packages you use and ranked by how trustworthy and relevant each item is."
         actions={
-          <Button variant="ghost" onClick={() => setReload((n) => n + 1)} disabled={loading}>
+          <Button variant="ghost" onClick={() => setReload((n) => n + 1)} disabled={loadingFast || loadingCommunity}>
             <Icon name="refresh" /> Refresh
           </Button>
         }
@@ -86,15 +123,18 @@ export default function News() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about a package, CVE or topic — e.g. chalk, lodash, CVE-2021-23337, npm malware"
+          placeholder="Search a package, CVE or topic — e.g. lodash, CVE-2021-23337, npm worm, is axios safe?"
           className="min-w-0 flex-1 bg-transparent py-2 text-sm text-white outline-none placeholder:text-zinc-500"
+          aria-label="Search news and signals"
         />
-        {query && (
+        {(query || input) && (
           <Button type="button" variant="subtle" onClick={() => search('')}>
             Clear
           </Button>
         )}
-        <Button type="submit">Search</Button>
+        <Button type="submit" disabled={!input.trim() && !query}>
+          Search
+        </Button>
       </form>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -114,6 +154,45 @@ export default function News() {
 
       <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div>
+          {/* results header */}
+          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            <span className="text-zinc-300">
+              {loadingFast ? (
+                'Searching…'
+              ) : (
+                <>
+                  {query ? (
+                    <>
+                      {all.length} results for <span className="font-semibold text-white">“{query}”</span>
+                    </>
+                  ) : (
+                    <>{all.length} latest signals for your stack</>
+                  )}
+                  {page > 0 && <span className="text-zinc-500"> · page {page + 1}</span>}
+                </>
+              )}
+            </span>
+            {loadingCommunity && !loadingFast && (
+              <span className="flex items-center gap-2 text-xs text-zinc-500">
+                <Spinner className="h-3 w-3" /> Searching GitHub, X, Reddit and news…
+              </span>
+            )}
+            <div className="ml-auto flex rounded-full border border-white/10 p-0.5 text-xs">
+              {[
+                ['relevance', 'Most relevant'],
+                ['newest', 'Newest'],
+              ].map(([v, label]) => (
+                <button
+                  key={v}
+                  onClick={() => setSort(v)}
+                  className={`rounded-full px-3 py-1 transition ${sort === v ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* filters */}
           <div className="mb-4 flex flex-wrap items-center gap-2">
             {SOURCES.map((s) => (
@@ -133,26 +212,119 @@ export default function News() {
             </label>
           </div>
 
-          {result.errors.length > 0 && !loading && (
+          {errors.length > 0 && !loadingCommunity && (
             <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/5 px-4 py-2 text-xs text-amber-200">
-              Some sources didn&apos;t respond: {result.errors.join(' · ')}
+              Some sources didn&apos;t respond: {errors.join(' · ')}
             </div>
           )}
 
-          {loading ? (
+          {loadingFast && loadingCommunity ? (
             <div className="flex items-center gap-3 py-16 text-sm text-zinc-400">
-              <Spinner /> Fetching from Hacker News, GitHub Advisories and community sources…
+              <Spinner /> Searching Hacker News, GitHub Advisories and community sources…
             </div>
-          ) : visible.length === 0 ? (
-            <Empty icon="⌕" title="Nothing found">
-              Try a different package name or topic, or switch the source filter to All.
-            </Empty>
+          ) : confident.length === 0 && low.length === 0 ? (
+            loadingCommunity ? (
+              <div className="flex items-center gap-3 py-16 text-sm text-zinc-400">
+                <Spinner /> Still searching GitHub, X, Reddit and news…
+              </div>
+            ) : (
+              <Empty icon="⌕" title={query ? `No results for “${query}”` : 'Nothing found'}>
+                Try one of the related searches below, a package name, or switch the source filter to All.
+              </Empty>
+            )
           ) : (
-            <ul className="space-y-3">
-              {visible.map((item) => (
-                <NewsItem key={item.id} item={item} />
-              ))}
-            </ul>
+            <>
+              {confident.length > 0 ? (
+                <ul className="space-y-3">
+                  {confident.map((item) => (
+                    <NewsItem key={item.id} item={item} />
+                  ))}
+                </ul>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-white/10 px-5 py-6 text-sm text-zinc-400">
+                  No high-confidence results{query ? ` for “${query}”` : ''}. The lower-confidence ones are below.
+                </div>
+              )}
+
+              {/* lower-confidence results: kept, but always at the end */}
+              {low.length > 0 && (
+                <div className="mt-6">
+                  <button
+                    onClick={() => setShowLow((v) => !v)}
+                    className="flex w-full items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-left text-sm text-zinc-400 hover:text-white"
+                  >
+                    <span className={`transition ${showLow ? 'rotate-90' : ''}`}>▸</span>
+                    <span className="flex-1">
+                      {low.length} lower-confidence result{low.length > 1 ? 's' : ''}{' '}
+                      <span className="text-zinc-600">— under 50%: weak source, off-topic, old, unverified or not news</span>
+                    </span>
+                  </button>
+                  {showLow && (
+                    <ul className="mt-3 space-y-3 opacity-80">
+                      {low.map((item) => (
+                        <NewsItem key={item.id} item={item} />
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* end of list: related searches + pagination, like a search engine */}
+          {!loadingFast && (
+            <div className="mt-10 border-t border-white/[0.07] pt-8">
+              {related.length > 0 && (
+                <>
+                  <div className="mb-3 flex items-center gap-2 font-semibold text-zinc-200">
+                    <Icon name="search" /> Related searches
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {related.map((r) => (
+                      <button
+                        key={r}
+                        onClick={() => search(r)}
+                        className="flex items-center gap-3 rounded-full border border-white/10 px-4 py-2.5 text-left text-sm text-zinc-300 transition hover:border-white/25 hover:bg-white/[0.03] hover:text-white"
+                      >
+                        <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                        <span className="truncate">{r}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <nav className="mt-8 flex items-center justify-center gap-1 text-sm" aria-label="Result pages">
+                <button
+                  onClick={() => go(query, page)}
+                  disabled={page === 0}
+                  className="flex items-center gap-1 rounded-full px-4 py-2 text-zinc-300 hover:text-white disabled:invisible"
+                >
+                  ← Previous
+                </button>
+                {Array.from({ length: Math.min(MAX_PAGES, page + (hasMore ? 2 : 1)) }, (_, i) => i)
+                  .slice(Math.max(0, page - 3))
+                  .map((i) => (
+                    <button
+                      key={i}
+                      onClick={() => go(query, i + 1)}
+                      aria-current={i === page ? 'page' : undefined}
+                      className={`h-9 w-9 rounded-full transition ${i === page ? 'bg-red-600 font-semibold text-white' : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'}`}
+                    >
+                      {i + 1}
+                    </button>
+                  ))}
+                <button
+                  onClick={() => go(query, page + 2)}
+                  disabled={!hasMore || loadingCommunity}
+                  title="Loads the next page from every source (uses about 10–20 Scrapingdog credits)"
+                  className="flex items-center gap-1 rounded-full px-4 py-2 font-medium text-zinc-200 hover:text-white disabled:text-zinc-600"
+                >
+                  Next →
+                </button>
+              </nav>
+              {!hasMore && !loadingCommunity && <p className="mt-2 text-center text-xs text-zinc-600">That&apos;s everything the sources have for this search.</p>}
+            </div>
           )}
         </div>
 
@@ -171,22 +343,30 @@ export default function News() {
                 ))}
               </ul>
             ) : (
-              <p className="text-sm text-zinc-500">None of your packages are mentioned in this feed.</p>
+              <p className="text-sm text-zinc-500">None of your packages are mentioned in these results.</p>
             )}
           </Card>
 
-          <Card title="Source credibility">
-            <ul className="space-y-2.5">
-              {Object.entries(CREDIBILITY).map(([s, v]) => (
-                <li key={s} className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-300">{s}</span>
-                  <CredibilityBar value={v} />
-                </li>
-              ))}
-            </ul>
+          <Card title="How confidence is scored">
+            <div className="space-y-2.5 text-xs text-zinc-400">
+              <p>
+                Each item gets a score from <span className="text-zinc-200">source trust</span> (35%), <span className="text-zinc-200">relevance</span> to
+                your search or stack (35%), <span className="text-zinc-200">recency</span> (15%) and <span className="text-zinc-200">evidence</span> like a
+                CVE ID or official advisory (15%). Corroboration by other sources adds to it; profile pages, contested claims and samples lower it.
+              </p>
+              <p>Under 50% is moved to the end. Hover a score to see why.</p>
+              <ul className="space-y-2 border-t border-white/[0.07] pt-2.5">
+                {Object.entries(CREDIBILITY).map(([s, v]) => (
+                  <li key={s} className="flex items-center justify-between">
+                    <span className="text-zinc-300">{s}</span>
+                    <CredibilityBar value={v} />
+                  </li>
+                ))}
+              </ul>
+            </div>
           </Card>
 
-          <ScrapingdogStatus meta={result.scrapingdog} loading={loading} />
+          <ScrapingdogStatus meta={scrapingdogMeta} loading={loadingCommunity} />
         </div>
       </div>
     </>
@@ -323,6 +503,28 @@ function Analysis({ url }) {
   )
 }
 
+// Confidence score with its reasons on hover / focus
+function Confidence({ value = 0, reasons = [] }) {
+  const tone = value >= 0.75 ? 'text-emerald-400 bg-emerald-500' : value >= 0.5 ? 'text-amber-300 bg-amber-400' : 'text-red-400 bg-red-500'
+  const [text, bar] = tone.split(' ')
+  return (
+    <span className="group/conf relative inline-flex items-center gap-2" tabIndex={0}>
+      <span className="h-1 w-14 overflow-hidden rounded-full bg-white/10">
+        <span className={`block h-full rounded-full ${bar}`} style={{ width: `${Math.round(value * 100)}%` }} />
+      </span>
+      <span className={`text-[11px] font-semibold tabular-nums ${text}`}>{Math.round(value * 100)}%</span>
+      <span className="pointer-events-none absolute right-0 top-6 z-20 hidden w-64 rounded-xl border border-white/10 bg-zinc-950 p-3 text-[11px] leading-relaxed text-zinc-300 shadow-xl group-hover/conf:block group-focus/conf:block">
+        <span className="mb-1 block font-semibold text-white">Confidence {Math.round(value * 100)}%</span>
+        {reasons.map((r) => (
+          <span key={r} className="block">
+            · {r}
+          </span>
+        ))}
+      </span>
+    </span>
+  )
+}
+
 function NewsItem({ item }) {
   const style = SOURCE_STYLE[item.source] ?? SOURCE_STYLE.Blog
   return (
@@ -363,7 +565,7 @@ function NewsItem({ item }) {
             {!item.live && <Tag>Sample</Tag>}
             {item.contested && <Tag tone="red">Contested claim</Tag>}
             <span className="ml-auto">
-              <CredibilityBar value={item.credibility} />
+              <Confidence value={item.confidence} reasons={item.reasons} />
             </span>
           </div>
 
@@ -385,6 +587,7 @@ function NewsItem({ item }) {
                 in your stack: {p}
               </span>
             ))}
+            {item.alsoOn?.length > 0 && <span className="text-[11px] text-zinc-500">also on {item.alsoOn.join(', ')}</span>}
             <span className="ml-auto flex items-center gap-4">
               {item.discussion && item.discussion !== item.url && (
                 <a href={item.discussion} target="_blank" rel="noreferrer noopener" className="text-xs text-zinc-500 hover:text-white">
@@ -393,7 +596,7 @@ function NewsItem({ item }) {
               )}
             </span>
           </div>
-          {item.url && !item.official && item.live && (
+          {item.url && !item.official && item.live && !item.googleLink && (
             <div className="mt-2 flex justify-end">
               <Analysis url={item.url} />
             </div>
