@@ -6,6 +6,7 @@ import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI
 import { AlertLog, alertsFromSuspects } from './alerts.js'
 import { clearCookie, COOKIE, createAuth, isUserToken, parseCookies, sessionCookie } from './auth.js'
 import { openDb } from './db.js'
+import { createClerkVerifier, looksLikeJwt } from './clerk.js'
 import { analyzeSource } from './evidence.js'
 import { DEFAULT_FIX_MODELS, Groq, GroqChain } from './groq.js'
 import { CLI_TASKS } from './fixer/prompts.js'
@@ -72,6 +73,20 @@ const db = openDb(store)
 const SITE_URL = (env.SZ_SITE_URL || (ON_RENDER ? 'https://sentinal-zero-tawny.vercel.app' : 'http://localhost:5173')).replace(/\/$/, '')
 const auth = createAuth({ db, siteUrl: SITE_URL, aiCallsPerDay: Number(env.SZ_USER_AI_CALLS_PER_DAY ?? 200) })
 const SECURE_COOKIE = ON_RENDER || env.COOKIE_SECURE === '1'
+// Website logins made with Clerk (the frontend sends Clerk's session token; we verify it with Clerk's public keys)
+const clerk = createClerkVerifier({
+  publishableKey: env.CLERK_PUBLISHABLE_KEY || env.VITE_CLERK_PUBLISHABLE_KEY,
+  issuer: env.CLERK_ISSUER,
+  authorizedParties: [SITE_URL, 'http://localhost:5173', 'http://127.0.0.1:5173', ...(env.ALLOWED_ORIGINS ?? '').split(',')],
+})
+async function clerkUser(token, emailHint) {
+  if (!clerk) throw new HttpError(503, 'Clerk logins are not configured on the server (set CLERK_PUBLISHABLE_KEY)')
+  const c = await clerk.verify(token)
+  if (!c) return null
+  const hint = /^[^\s@]{1,64}@[^\s@]{1,190}$/.test(String(emailHint ?? '')) ? String(emailHint).toLowerCase() : null
+  const u = await db.upsertExternalUser({ id: `clerk_${c.sub}`, email: c.email ?? hint ?? `${c.sub}@users.clerk` })
+  return { id: u.id, email: u.email, createdAt: u.createdAt }
+}
 const needUser = (ctx) => {
   if (!ctx.user) throw new HttpError(401, 'Log in first (website: Log in · CLI: sentinalzero login)')
   return ctx.user
@@ -472,7 +487,8 @@ const server = createServer(async (req, res) => {
     // who is calling: the website's session cookie, or a CLI's personal token (Authorization: Bearer szu_…)
     const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const token = isUserToken(bearer) ? bearer : parseCookies(req.headers.cookie)[COOKIE]
-    if (token) {
+    if (looksLikeJwt(bearer)) ctx.user = await clerkUser(bearer, req.headers['x-sz-email'])
+    else if (token) {
       ctx.token = token
       ctx.user = (await auth.resolve(token))?.user ?? null
     }

@@ -32,6 +32,21 @@ export class FileDb {
   async userByEmail(email) {
     return this.#all('users.json').find((u) => u.email === email) ?? null
   }
+  // a user who logs in through Clerk (id = clerk_<user id>); keeps the email up to date
+  async upsertExternalUser({ id, email }) {
+    const users = this.#all('users.json')
+    const u = users.find((x) => x.id === id)
+    if (u) {
+      if (email && u.email !== email) {
+        u.email = email
+        this.#save('users.json', users)
+      }
+      return u
+    }
+    const row = { id, email, passHash: null, createdAt: now() }
+    this.#save('users.json', [...users, row])
+    return row
+  }
   async userById(id) {
     return this.#all('users.json').find((u) => u.id === id) ?? null
   }
@@ -146,6 +161,13 @@ export class NeonDb {
   }
   async userByEmail(email) {
     return this.#user((await this.q('SELECT * FROM sz_users WHERE email = $1', [email]))[0]) ?? null
+  }
+  async upsertExternalUser({ id, email }) {
+    const rows = await this.q(
+      `INSERT INTO sz_users (id, email, pass_hash) VALUES ($1, $2, '!external') ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email RETURNING *`,
+      [id, email],
+    )
+    return this.#user(rows[0])
   }
   async userById(id) {
     return this.#user((await this.q('SELECT * FROM sz_users WHERE id = $1', [id]))[0]) ?? null

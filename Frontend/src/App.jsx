@@ -13,6 +13,7 @@ import {
   useAuth,
 } from '@clerk/react'
 import AuthLayout, { clerkAppearance } from './components/AuthLayout'
+import AuthBridge from './components/AuthBridge'
 
 // Existing pages
 const Home = lazy(() => import('./Pages/Home'))
@@ -21,6 +22,7 @@ const News = lazy(() => import('./Pages/dashboard/News'))
 const PackageTest = lazy(() => import('./Pages/dashboard/PackageTest'))
 const Reports = lazy(() => import('./Pages/dashboard/Reports'))
 const Docs = lazy(() => import('./Pages/Docs'))
+const LinkPage = lazy(() => import('./Pages/Link'))
 
 // Dashboard authentication protection
 function ProtectedRoute({ children }) {
@@ -40,6 +42,7 @@ function ProtectedRoute({ children }) {
 export default function App() {
   return (
     <BrowserRouter>
+      <AuthBridge />
       <Suspense
         fallback={
           <div className="min-h-screen bg-[#08080c]" />
@@ -49,6 +52,8 @@ export default function App() {
           {/* Public pages */}
           <Route path="/" element={<Home />} />
           <Route path="/docs" element={<Docs />} />
+          {/* approve a terminal login (sentinalzero login) */}
+          <Route path="/link" element={<LinkPage />} />
 
           {/* Sign in */}
           <Route
