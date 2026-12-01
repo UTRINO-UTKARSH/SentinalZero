@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Icon } from '../components/ui'
+import BrandLogo from '../components/BrandLogo'
 import { setWatch } from '../lib/watch'
 import { useWorkspace, WorkspaceProvider } from '../lib/workspace'
 
@@ -76,19 +77,7 @@ function Shell() {
 }
 
 function Logo() {
-  return (
-    <Link to="/" className="flex items-center gap-2.5 font-bold text-white">
-      <span className="grid h-8 w-8 place-items-center rounded-full bg-red-600 shadow-lg shadow-red-600/30">
-        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="white" strokeWidth="2.2">
-          <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
-          <path d="M8 12h2l1.5-3 2 6 1.5-3h1" />
-        </svg>
-      </span>
-      <span className="text-lg">
-        sentinal<span className="text-red-500">zero</span>
-      </span>
-    </Link>
-  )
+  return <BrandLogo />
 }
 
 // Search from any dashboard page: opens News with the results (?q=…)

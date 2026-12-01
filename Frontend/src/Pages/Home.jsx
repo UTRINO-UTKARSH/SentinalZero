@@ -1,6 +1,7 @@
 // Landing page: interactive 3D guardian deflecting attacks, with nav and CTAs on top.
 import { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
+import BrandLogo from "../components/BrandLogo";
 import { createGuardianScene } from "../three/guardianScene";
 
 const NAME = "SentinalZero";
@@ -62,17 +63,7 @@ export default function Home() {
 function Nav() {
   return (
     <nav className="pointer-events-auto mx-auto mt-3 flex w-[min(94%,72rem)] items-center gap-3 rounded-full border border-white/10 bg-white/10 px-3 py-2 backdrop-blur-md sm:mt-5 sm:gap-6 sm:px-5 sm:py-2.5">
-      <Link to="/" className="flex items-center gap-2 font-bold">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-red-600">
-          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="white" strokeWidth="2.2">
-            <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
-            <path d="M8 12h2l1.5-3 2 6 1.5-3h1" />
-          </svg>
-        </span>
-        <span>
-          sentinal<span className="text-red-500">zero</span>
-        </span>
-      </Link>
+      <BrandLogo />
       <div className="mx-auto hidden gap-7 text-sm text-white/80 md:flex">
         <a href="#how" className="hover:text-white">How it works</a>
         <Link to="/dashboard" className="hover:text-white">Dashboard</Link>

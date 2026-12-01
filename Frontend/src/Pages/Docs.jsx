@@ -1,6 +1,7 @@
 // Documentation: how to use SentinalZero — the dashboard and the CLI — in plain steps with examples.
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import BrandLogo from '../components/BrandLogo'
 
 const SECTIONS = [
   { id: 'start', label: 'Get started' },
@@ -38,17 +39,7 @@ export default function Docs() {
       {/* top bar */}
       <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#08080a]/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center gap-4 px-4 py-3 sm:px-8">
-          <Link to="/" className="flex items-center gap-2.5 font-bold text-white">
-            <span className="grid h-8 w-8 place-items-center rounded-full bg-red-600">
-              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="white" strokeWidth="2.2">
-                <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
-                <path d="M8 12h2l1.5-3 2 6 1.5-3h1" />
-              </svg>
-            </span>
-            <span>
-              sentinal<span className="text-red-500">zero</span> <span className="font-normal text-zinc-500">docs</span>
-            </span>
-          </Link>
+          <BrandLogo suffix="docs" />
           <nav className="ml-auto flex items-center gap-2 text-sm">
             <Link to="/" className="hidden rounded-full px-3 py-1.5 text-zinc-400 hover:text-white sm:inline-block">
               Home
