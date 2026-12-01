@@ -80,14 +80,20 @@ const clerk = createClerkVerifier({
   authorizedParties: [SITE_URL, 'http://localhost:5173', 'http://127.0.0.1:5173', ...(env.ALLOWED_ORIGINS ?? '').split(',')],
 })
 async function clerkUser(token, emailHint) {
-  if (!clerk) throw new HttpError(503, 'Clerk logins are not configured on the server (set CLERK_PUBLISHABLE_KEY)')
-  const c = await clerk.verify(token)
+  if (!clerk) return null // not configured: treat as signed out (account-only routes explain why)
+  let c = null
+  try {
+    c = await clerk.verify(token)
+  } catch (e) {
+    console.warn(`Clerk: ${e.message}`) // Clerk's keys unreachable: don't break routes that don't need a user
+  }
   if (!c) return null
   const hint = /^[^\s@]{1,64}@[^\s@]{1,190}$/.test(String(emailHint ?? '')) ? String(emailHint).toLowerCase() : null
   const u = await db.upsertExternalUser({ id: `clerk_${c.sub}`, email: c.email ?? hint ?? `${c.sub}@users.clerk` })
   return { id: u.id, email: u.email, createdAt: u.createdAt }
 }
 const needUser = (ctx) => {
+  if (!ctx.user && ctx.clerkMissing) throw new HttpError(503, 'Account logins are not set up on the server yet (CLERK_PUBLISHABLE_KEY is missing on the backend)')
   if (!ctx.user) throw new HttpError(401, 'Log in first (website: Log in · CLI: sentinalzero login)')
   return ctx.user
 }
@@ -487,7 +493,10 @@ const server = createServer(async (req, res) => {
     // who is calling: the website's session cookie, or a CLI's personal token (Authorization: Bearer szu_…)
     const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const token = isUserToken(bearer) ? bearer : parseCookies(req.headers.cookie)[COOKIE]
-    if (looksLikeJwt(bearer)) ctx.user = await clerkUser(bearer, req.headers['x-sz-email'])
+    if (looksLikeJwt(bearer)) {
+      ctx.clerkMissing = !clerk
+      ctx.user = await clerkUser(bearer, req.headers['x-sz-email'])
+    }
     else if (token) {
       ctx.token = token
       ctx.user = (await auth.resolve(token))?.user ?? null
@@ -525,6 +534,7 @@ server.listen(port, HOST, async () => {
   try {
     await db.init()
     console.log(`Accounts: ${db.kind === 'postgres' ? 'Postgres (DATABASE_URL)' : 'JSON files in backend/data — set DATABASE_URL for accounts that survive redeploys'}; website ${SITE_URL}`)
+    console.log(clerk ? `Clerk logins: on (${clerk.issuer})` : "Clerk logins: OFF — set CLERK_PUBLISHABLE_KEY (same pk_ value as the frontend) for CLI login and per-user reports")
   } catch (e) {
     console.error(`! Accounts database unreachable: ${e.message}`)
   }
