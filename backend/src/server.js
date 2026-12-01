@@ -172,15 +172,19 @@ async function githubAdvisories(qs) {
   if (['critical', 'high', 'medium', 'low'].includes(qs.get('severity'))) q.set('severity', qs.get('severity'))
   const url = `https://api.github.com/advisories?${q}`
   const hit = ghCache.get(url)
-  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.data
+  // fresh for 10 min (30 without a token, to stay under GitHub's 60 requests/hour)
+  if (hit && Date.now() - hit.at < (env.GITHUB_TOKEN ? 10 : 30) * 60_000) return hit.data
   const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'SentinalZero' }
   if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`
   let res
   try {
     res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) })
   } catch {
+    if (hit) return hit.data // GitHub down: an older copy beats an error
     throw new HttpError(504, 'GitHub unreachable')
   }
+  // rate-limited or failing: keep serving the last good copy (up to a day old) instead of an error
+  if (!res.ok && hit && Date.now() - hit.at < 24 * 3600_000) return hit.data
   if (!res.ok) throw new HttpError(502, `GitHub responded ${res.status}${res.status === 403 || res.status === 429 ? ' (rate limit — set GITHUB_TOKEN in backend/.env for 5,000 requests/hour)' : ''}`)
   const data = (await res.json()).map((a) => ({
     id: a.ghsa_id,
