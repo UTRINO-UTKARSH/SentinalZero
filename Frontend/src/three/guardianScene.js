@@ -85,7 +85,7 @@ function roundRect(g, x, y, w, h, r) {
 
 // A holographic "screen": header with title + status chip, a body drawn by `body`,
 // footer, scanlines and corner brackets. Drawn in 512x340 units at 2x resolution.
-function panelTexture(title, status, body) {
+function panelTexture(title, status, body, footer = "SENTINALZERO") {
   const c = document.createElement("canvas");
   c.width = 1024;
   c.height = 680;
@@ -145,9 +145,7 @@ function panelTexture(title, status, body) {
   g.textBaseline = "middle";
   g.textAlign = "left";
   g.fillStyle = "rgba(255,255,255,.45)";
-  g.fillText("AES-256  ·  MONITORED BY SENTINALZERO", 16, 324);
-  g.textAlign = "right";
-  g.fillText(`NODE SZ-${(title.length * 1373) % 9000 + 1000}`, 496, 324);
+  g.fillText(footer, 16, 324);
 
   // scanlines
   g.fillStyle = "rgba(0,0,0,.16)";
@@ -265,126 +263,101 @@ const panelBodies = {
       g.fillStyle = "rgba(255,255,255,.8)";
       g.fillText(n.l, n.x, n.y + r + 15);
     });
-    // status
-    g.textAlign = "left";
-    g.font = `700 11px ${MONO}`;
-    g.fillStyle = "rgba(255,255,255,.6)";
-    g.fillText("5 / 5 NODES SECURE", 18, 292);
-    g.fillStyle = "rgba(255,255,255,.1)";
-    g.fillRect(170, 288, 140, 6);
-    g.fillStyle = "#fff";
-    g.fillRect(170, 288, 140, 6);
   },
 
-  FINANCE: (g) => {
-    // headline figure
+
+};
+
+/* ---------- live screens: real data from the GitHub Advisory Database ---------- */
+const SEV_COLOR = { critical: RED, high: "#ff7a7a", medium: "#e8e8e8", low: "rgba(255,255,255,.45)" };
+const ago = (iso) => {
+  const m = Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+};
+const clip = (g, text, w) => {
+  let t = String(text ?? "");
+  while (t.length > 1 && g.measureText(t).width > w) t = t.slice(0, -2);
+  return t === String(text ?? "") ? t : `${t}…`;
+};
+function message(g, text) {
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.font = `600 15px ${FONT}`;
+  g.fillStyle = "rgba(255,255,255,.55)";
+  g.fillText(text, 256, 186);
+}
+
+const liveBodies = {
+  // the newest advisories: package, ecosystem, severity, age
+  FEED: (data) => (g) => {
+    if (!data) return message(g, "Loading live advisories…");
+    if (data.error) return message(g, "Live data unavailable right now");
+    g.textBaseline = "middle";
+    data.items.slice(0, 6).forEach((a, i) => {
+      const y = 88 + i * 36;
+      const bad = a.malware || a.severity === "critical";
+      if (bad) {
+        g.fillStyle = "rgba(224,18,18,.16)";
+        g.fillRect(12, y - 15, 488, 30);
+        g.fillStyle = RED;
+        g.fillRect(12, y - 15, 3, 30);
+      }
+      g.textAlign = "left";
+      g.font = `700 13px ${MONO}`;
+      g.fillStyle = "#fff";
+      g.fillText(clip(g, a.pkg, 190), 26, y);
+      g.font = `500 11px ${MONO}`;
+      g.fillStyle = "rgba(255,255,255,.45)";
+      g.fillText(a.eco, 226, y);
+      g.font = `800 11px ${FONT}`;
+      g.fillStyle = a.malware ? RED : SEV_COLOR[a.severity] ?? "#aaa";
+      g.fillText(a.malware ? "MALWARE" : String(a.severity ?? "unrated").toUpperCase(), 318, y);
+      g.textAlign = "right";
+      g.font = `600 11px ${MONO}`;
+      g.fillStyle = "rgba(255,255,255,.5)";
+      g.fillText(ago(a.published), 492, y);
+    });
+  },
+
+  // how severe the newest advisories are
+  SEVERITY: (data) => (g) => {
+    if (!data) return message(g, "Loading…");
+    if (data.error) return message(g, "Live data unavailable right now");
+    const c = data.bySeverity;
+    const serious = c.critical + c.high;
     g.textBaseline = "middle";
     g.textAlign = "left";
     g.font = `600 11px ${FONT}`;
     g.fillStyle = "rgba(255,255,255,.55)";
-    g.fillText("ASSETS PROTECTED", 18, 86);
-    g.font = `800 30px ${FONT}`;
+    g.fillText(`CRITICAL + HIGH, OF THE ${data.items.length} NEWEST`, 18, 88);
+    g.font = `800 34px ${FONT}`;
     g.fillStyle = "#fff";
-    g.fillText("₹1.2Cr", 18, 112);
-    g.font = `700 13px ${FONT}`;
-    g.fillStyle = "#ff6b6b";
-    g.fillText("▲ 18.4%", 140, 114);
-    // grid + axis
-    g.strokeStyle = "rgba(255,255,255,.08)";
-    g.lineWidth = 1;
-    g.font = `500 9px ${MONO}`;
-    g.fillStyle = "rgba(255,255,255,.35)";
-    g.textAlign = "right";
-    for (let i = 0; i < 4; i++) {
-      const y = 140 + i * 48;
-      g.beginPath(); g.moveTo(40, y); g.lineTo(500, y); g.stroke();
-      g.fillText(`${(1.2 - i * 0.3).toFixed(1)}`, 34, y);
-    }
-    // candles
-    const deltas = [-12, 8, -18, -6, 14, -20, -10, 6, -16, -8, 12, -22, -6, -14, 10, -18];
-    let v = 284;
-    const closes = [];
-    deltas.forEach((d, i) => {
-      const x = 56 + i * 27;
-      const o = v, c = Math.max(140, Math.min(286, v + d));
-      const up = c < o;
-      g.strokeStyle = up ? "#e8e8e8" : RED;
-      g.lineWidth = 1.5;
-      g.beginPath(); g.moveTo(x, Math.min(o, c) - 9); g.lineTo(x, Math.max(o, c) + 9); g.stroke();
-      g.fillStyle = up ? "#e8e8e8" : RED;
-      g.fillRect(x - 6, Math.min(o, c), 12, Math.max(Math.abs(c - o), 2));
-      closes.push([x, c]);
-      v = c;
-    });
-    // trend line
-    g.strokeStyle = "rgba(255,82,82,.9)";
-    g.lineWidth = 2;
-    g.beginPath();
-    closes.forEach(([x, y], i) => (i ? g.lineTo(x, y - 14) : g.moveTo(x, y - 14)));
-    g.stroke();
-  },
-
-  WALLET: (g) => {
-    roundRect(g, 16, 76, 480, 68, 10);
-    g.fillStyle = "rgba(255,255,255,.045)";
-    g.fill();
-    g.strokeStyle = "rgba(255,255,255,.12)";
-    g.lineWidth = 1;
-    g.stroke();
-    g.textBaseline = "middle";
-    g.textAlign = "left";
-    g.font = `600 10px ${FONT}`;
-    g.fillStyle = "rgba(255,255,255,.5)";
-    g.fillText("BALANCE", 32, 94);
-    g.font = `800 26px ${FONT}`;
-    g.fillStyle = "#fff";
-    g.fillText("42.80 ETH", 32, 122);
-    g.textAlign = "right";
-    g.font = `500 12px ${MONO}`;
-    g.fillStyle = "rgba(255,255,255,.55)";
-    g.fillText("0x3fa9…c21e", 480, 94);
-    g.font = `700 14px ${FONT}`;
-    g.fillStyle = "#ffb3b3";
-    g.fillText("≈ ₹1.02Cr", 480, 122);
-
-    const rows = [
-      ["SWAP", "0x8b2…19af", "-1.20 ETH", false],
-      ["RECEIVE", "0x41c…7d02", "+3.05 ETH", false],
-      ["APPROVE", "0xdead…beef", "DRAINER BLOCKED", true],
-      ["SEND", "0x9e7…a3c1", "-0.40 ETH", false],
-    ];
-    rows.forEach(([type, addr, amt, bad], i) => {
-      const y = 170 + i * 33;
-      if (bad) {
-        g.fillStyle = "rgba(224,18,18,.18)";
-        g.fillRect(16, y - 14, 480, 28);
-        g.fillStyle = RED;
-        g.fillRect(16, y - 14, 3, 28);
-      }
-      g.fillStyle = bad ? RED : "rgba(255,255,255,.12)";
-      g.beginPath(); g.arc(38, y, 9, 0, Math.PI * 2); g.fill();
-      g.fillStyle = "#fff";
-      g.font = `700 11px ${FONT}`;
-      g.textAlign = "center";
-      g.fillText(bad ? "!" : "✓", 38, y + 1);
-      g.textAlign = "left";
-      g.fillText(type, 58, y);
-      g.font = `500 11px ${MONO}`;
-      g.fillStyle = "rgba(255,255,255,.5)";
-      g.fillText(addr, 150, y);
-      g.textAlign = "right";
+    g.fillText(String(serious), 18, 120);
+    const max = Math.max(1, ...Object.values(c));
+    ["critical", "high", "medium", "low"].forEach((sev, i) => {
+      const y = 162 + i * 34;
       g.font = `700 12px ${FONT}`;
-      g.fillStyle = bad ? "#ff6b6b" : "#e8e8e8";
-      g.fillText(amt, 484, y);
+      g.fillStyle = "rgba(255,255,255,.75)";
+      g.textAlign = "left";
+      g.fillText(sev.toUpperCase(), 18, y);
+      g.fillStyle = "rgba(255,255,255,.08)";
+      g.fillRect(110, y - 7, 330, 14);
+      g.fillStyle = SEV_COLOR[sev];
+      g.fillRect(110, y - 7, (330 * c[sev]) / max, 14);
+      g.textAlign = "right";
+      g.fillStyle = "#fff";
+      g.fillText(String(c[sev]), 492, y);
     });
   },
 
-  SERVERS: (g) => {
-    const rows = [
-      ["api-01", 0.42], ["api-02", 0.58], ["db-main", 0.83], ["wallet-svc", 0.36], ["scanner", 0.67],
-    ];
+  // which ecosystems they hit
+  ECOSYSTEMS: (data) => (g) => {
+    if (!data) return message(g, "Loading…");
+    if (data.error) return message(g, "Live data unavailable right now");
+    const rows = Object.entries(data.byEcosystem).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const max = Math.max(1, ...rows.map((r) => r[1]));
     g.textBaseline = "middle";
-    rows.forEach(([name, load], i) => {
+    rows.forEach(([eco, n], i) => {
       const y = 76 + i * 45;
       roundRect(g, 16, y, 480, 36, 6);
       g.fillStyle = "rgba(255,255,255,.04)";
@@ -392,39 +365,31 @@ const panelBodies = {
       g.strokeStyle = "rgba(255,255,255,.1)";
       g.lineWidth = 1;
       g.stroke();
-      [RED, "#fff", "#fff"].forEach((col, k) => {
-        g.fillStyle = k === 0 ? col : `rgba(255,255,255,${k === 1 ? 0.8 : 0.35})`;
-        g.beginPath(); g.arc(34 + k * 13, y + 18, 3.5, 0, Math.PI * 2); g.fill();
-      });
-      // drive bays
-      for (let k = 0; k < 4; k++) {
-        g.fillStyle = "rgba(255,255,255,.12)";
-        g.fillRect(186 + k * 9, y + 10, 5, 16);
-      }
       g.textAlign = "left";
       g.font = `600 13px ${MONO}`;
       g.fillStyle = "#e8e8e8";
-      g.fillText(name, 80, y + 18);
+      g.fillText(eco, 32, y + 18);
       g.fillStyle = "rgba(255,255,255,.1)";
-      g.fillRect(236, y + 15, 190, 6);
-      g.fillStyle = load > 0.8 ? RED : "#e8e8e8";
-      g.fillRect(236, y + 15, 190 * load, 6);
+      g.fillRect(170, y + 15, 250, 6);
+      g.fillStyle = i === 0 ? RED : "#e8e8e8";
+      g.fillRect(170, y + 15, (250 * n) / max, 6);
       g.textAlign = "right";
       g.font = `700 12px ${FONT}`;
-      g.fillText(`${Math.round(load * 100)}%`, 484, y + 18);
+      g.fillText(String(n), 484, y + 18);
     });
   },
 };
+const LIVE_FOOTER = "LIVE  ·  GITHUB ADVISORY DATABASE";
 
 // The five protected assets, in an arc centred behind the guardian (the camera looks at x ≈ -0.8).
 // Outer panels sit a little further back and turn toward the centre; the middle one is highest.
 const PANELS = [
   // name, status, x, y, z, rotY
-  ["WALLET", "GUARDED", -11.2, 2.4, -6.6, 0.36],
+  ["FEED", "LIVE", -11.2, 2.4, -6.6, 0.36],
   ["CODE", "SCANNED", -6.6, -0.1, -5.2, 0.2],
-  ["COMPANY", "SECURE", -1.2, 3.9, -7.5, 0],
-  ["FINANCE", "PROTECTED", 4.0, -0.1, -5.2, -0.2],
-  ["SERVERS", "ONLINE", 8.8, 2.4, -6.6, -0.36],
+  ["COMPANY", "MONITORED", -1.2, 3.9, -7.5, 0],
+  ["SEVERITY", "LIVE", 4.0, -0.1, -5.2, -0.2],
+  ["ECOSYSTEMS", "LIVE", 8.8, 2.4, -6.6, -0.36],
 ];
 const PANEL_SCALE = 1.4; // bigger screens, readable from the hero shot
 
@@ -785,6 +750,7 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
   const slabMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0c, metalness: 0.7, roughness: 0.35, envMap: env, envMapIntensity: 0.4, transparent: true, opacity: 0.9 });
   const anchor = new THREE.Vector3(-3.6, -0.5, -0.5); // where data links meet the guardian
   const panels = [], links = [];
+  const liveMats = new Map(); // title -> { mat, status }
   PANELS.forEach(([title, status, x, y, z, ry], i) => {
     const group = new THREE.Group();
     group.position.set(x, y, z);
@@ -793,7 +759,9 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
     scene.add(group);
     const W = 3.6, H = 2.4;
 
-    const faceMat = new THREE.MeshBasicMaterial({ map: panelTexture(title, status, panelBodies[title]), transparent: true, opacity: 0.88, depthWrite: false });
+    const live = liveBodies[title];
+    const faceMat = new THREE.MeshBasicMaterial({ map: live ? panelTexture(title, status, live(null), LIVE_FOOTER) : panelTexture(title, status, panelBodies[title]), transparent: true, opacity: 0.88, depthWrite: false });
+    if (live) liveMats.set(title, { mat: faceMat, status });
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(W, H), faceMat);
     screen.position.z = 0.051;
     const slab = new THREE.Mesh(new RoundedBoxGeometry(W + 0.12, H + 0.12, 0.1, 2, 0.03), slabMat);
@@ -1037,7 +1005,7 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
   };
   tick();
 
-  return () => {
+  const dispose = () => {
     cancelAnimationFrame(raf);
     ro.disconnect();
     window.removeEventListener("pointermove", onMove);
@@ -1054,4 +1022,14 @@ export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
     renderer.dispose();
     el.removeChild(renderer.domElement);
   };
+  // redraw the live screens with real data: { items, bySeverity, byEcosystem } or { error }
+  dispose.setLive = (data) => {
+    for (const [title, { mat, status }] of liveMats) {
+      const old = mat.map;
+      mat.map = panelTexture(title, status, liveBodies[title](data), LIVE_FOOTER);
+      mat.needsUpdate = true;
+      old?.dispose();
+    }
+  };
+  return dispose;
 }

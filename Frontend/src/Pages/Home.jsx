@@ -1,15 +1,61 @@
 // Landing page: interactive 3D guardian deflecting attacks, with nav and CTAs on top.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import BrandLogo from "../components/BrandLogo";
 import { createGuardianScene } from "../three/guardianScene";
+import { githubAdvisories } from "../lib/sources";
+
+const ECO_NAME = { npm: "npm", pip: "PyPI", maven: "Maven", go: "Go", rust: "crates.io", nuget: "NuGet", composer: "Composer", rubygems: "RubyGems", actions: "Actions", pub: "Pub", swift: "Swift", erlang: "Hex" };
+
+// The 30 newest advisories from the GitHub Advisory Database, summarised for the 3D screens and the stats
+async function liveSummary() {
+  const list = await githubAdvisories({ perPage: 30 });
+  const items = list.map((a) => ({
+    pkg: a.packages?.[0]?.name ?? a.id,
+    eco: ECO_NAME[a.packages?.[0]?.ecosystem] ?? a.packages?.[0]?.ecosystem ?? "?",
+    severity: a.severity,
+    malware: a.malware,
+    published: a.published,
+  }));
+  const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
+  const byEcosystem = {};
+  for (const a of items) {
+    if (a.severity in bySeverity) bySeverity[a.severity]++;
+    byEcosystem[a.eco] = (byEcosystem[a.eco] ?? 0) + 1;
+  }
+  const newestHours = items[0] ? Math.max(1, Math.round((Date.now() - Date.parse(items[0].published)) / 3600000)) : null;
+  return { items, bySeverity, byEcosystem, newestHours };
+}
 
 const NAME = "SentinalZero";
 
 export default function Home() {
   const mount = useRef(null);
+  const [live, setLive] = useState(null);
 
-  useEffect(() => createGuardianScene(mount.current, { name: NAME }), []);
+  useEffect(() => {
+    const scene = createGuardianScene(mount.current, { name: NAME });
+    let alive = true;
+    liveSummary()
+      .then((data) => {
+        if (!alive) return;
+        setLive(data);
+        scene.setLive(data);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setLive({ error: true });
+        scene.setLive({ error: true });
+      });
+    return () => {
+      alive = false;
+      scene();
+    };
+  }, []);
+
+  const newest = live?.items?.[0];
+  const serious = live?.bySeverity ? live.bySeverity.critical + live.bySeverity.high : null;
+  const hoursAgo = live?.newestHours ?? null;
 
   return (
     <section className="relative h-screen w-full overflow-hidden bg-black text-white">
@@ -42,18 +88,18 @@ export default function Home() {
               Scan my app
             </Link>
             <Link
-              to="/dashboard"
+              to="/docs"
               className="rounded-full border border-white/20 bg-white/5 px-6 py-2.5 text-sm font-semibold backdrop-blur transition hover:bg-white/10"
             >
-              Watch the chalk/debug replay
+              How it works
             </Link>
           </div>
         </div>
 
         <div className="mt-auto grid grid-cols-3 gap-2 px-3 pb-6 text-center sm:mx-auto sm:max-w-3xl sm:gap-12 sm:px-6 sm:pb-8">
-          <Stat value="2.3 days" label="earlier than official advisories" />
-          <Stat value="5 AI agents" label="verify every alert" />
-          <Stat value="Hash-chained" label="tamper-evident audit log" />
+          <Stat value={live?.error ? "—" : serious ?? "…"} label={`critical / high in the ${live?.items?.length || 30} newest advisories`} />
+          <Stat value={live?.error ? "—" : hoursAgo ? (hoursAgo < 48 ? `${hoursAgo}h ago` : `${Math.round(hoursAgo / 24)}d ago`) : "…"} label={newest ? `newest: ${newest.pkg} (${newest.eco})` : "newest advisory published"} />
+          <Stat value="6 ecosystems" label="npm · PyPI · Maven · Go · Rust · Actions" />
         </div>
       </div>
     </section>
