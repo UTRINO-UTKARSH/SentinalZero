@@ -8,12 +8,12 @@ import tailwindcss from '@tailwindcss/vite'
 // for hot reload. Your host should also send it as an HTTP header (plus frame-ancestors 'none').
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' https://*.clerk.accounts.dev https://*.clerk.com https://challenges.cloudflare.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https://hn.algolia.com",
-  "object-src 'none'",
+  "connect-src 'self' https://hn.algolia.com https://*.clerk.accounts.dev https://*.clerk.com https://clerk-telemetry.com",
+  "frame-src 'self' https://challenges.cloudflare.com; worker-src 'self' blob:; object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
 ].join('; ')
