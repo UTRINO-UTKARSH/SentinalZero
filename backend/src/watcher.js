@@ -32,6 +32,7 @@ export class Watcher {
       running: Boolean(this.running),
       webhook: this.notify.configured ? this.notify.kind : null,
       news: Boolean(this.newsScan),
+      email: Boolean(this.notify.emailConfigured),
     }
   }
 
@@ -88,7 +89,16 @@ export class Watcher {
     }
     const fresh = found.map((a) => this.alertLog.add(a)).filter(Boolean).map((e) => e.record)
     const pushed = fresh.length ? await this.notify(fresh, s.appName) : { sent: false }
-    const result = { newAlerts: fresh.length, totalFindings: found.length, webhookSent: pushed.sent, errors, summary, tookMs: Date.now() - started }
+    const result = {
+      newAlerts: fresh.length,
+      totalFindings: found.length,
+      notificationSent: pushed.sent,
+      webhookSent: Boolean(pushed.webhookSent),
+      emailSent: Boolean(pushed.emailSent),
+      errors,
+      summary,
+      tookMs: Date.now() - started
+    }
     this.state = { ...this.state, runs, lastRun: new Date().toISOString(), lastRunAt: Date.now(), lastResult: result }
     this.store.write(FILE, this.state)
     if (fresh.length) this.log.log?.(`Watcher: ${fresh.length} new alert(s)${pushed.sent ? ', sent to webhook' : ''}`)

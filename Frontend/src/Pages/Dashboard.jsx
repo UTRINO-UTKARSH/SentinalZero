@@ -1,6 +1,7 @@
 ﻿// Dashboard shell: vertical sidebar + the active section (News, Package test, Vulnerability reports).
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { useClerk } from '@clerk/react'
 import { Icon } from '../components/ui'
 import BrandLogo from '../components/BrandLogo'
 import { setWatch } from '../lib/watch'
@@ -138,6 +139,9 @@ function ForgetButton() {
 
 function Sidebar() {
   const ws = useWorkspace()
+  const { signOut } = useClerk()
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
   const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
   const early = (ws.alerts?.suspects ?? []).filter((s) => s.inStack && s.status === 'early-warning').length
 
@@ -230,6 +234,25 @@ function Sidebar() {
           </span>
           Live sources: OSV · GitHub · Hacker News
         </div>
+        {logoutError && <p role="alert" className="text-xs text-red-400">{logoutError}</p>}
+        <button
+          type="button"
+          disabled={loggingOut}
+          onClick={async () => {
+            setLoggingOut(true)
+            setLogoutError('')
+            try {
+              await signOut({ redirectUrl: '/' })
+            } catch {
+              setLogoutError('Unable to log out. Please try again.')
+              setLoggingOut(false)
+            }
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-zinc-400 transition hover:bg-white/[0.04] hover:text-white disabled:cursor-wait disabled:opacity-60"
+        >
+          <Icon name="logout" className="h-4 w-4" />
+          {loggingOut ? 'Logging out…' : 'Log out'}
+        </button>
       </div>
     </>
   )

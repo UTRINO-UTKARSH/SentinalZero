@@ -10,7 +10,7 @@ const now = () => new Date().toISOString()
 /* ---------------- JSON files (local) ---------------- */
 
 export class FileDb {
-  constructor(store) {
+  constructor(store) {  
     this.store = store
     this.kind = 'files'
   }

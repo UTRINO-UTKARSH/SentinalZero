@@ -1,6 +1,7 @@
 // SentinalZero API. Keeps the Scrapingdog, Groq and GitHub keys on the server; the frontend calls /api/*.
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { makeEmailNotifier } from './email.js'
 import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
 import { AlertLog, alertsFromSuspects } from './alerts.js'
 import { clearCookie, COOKIE, createAuth, isUserToken, parseCookies, sessionCookie } from './auth.js'
@@ -75,7 +76,31 @@ const needUser = (ctx) => {
   if (!ctx.user) throw new HttpError(401, 'Log in first (website: Log in · CLI: sentinalzero login)')
   return ctx.user
 }
-const notify = makeNotifier(env.ALERT_WEBHOOK_URL?.trim())
+const notifyWebhook = makeNotifier(env.ALERT_WEBHOOK_URL?.trim())
+
+const notifyEmail = makeEmailNotifier({
+  apiKey: env.BREVO_API_KEY,
+  senderEmail: env.BREVO_SENDER_EMAIL,
+  senderName: env.BREVO_SENDER_NAME || 'SentinalZero',
+  recipientEmail: env.ALERT_EMAIL_TO,
+})
+
+const notify = async (alerts, appName) => {
+  const [webhook, email] = await Promise.all([
+    notifyWebhook(alerts, appName),
+    notifyEmail(alerts, appName),
+  ])
+
+  return {
+    sent: webhook.sent || email.sent,
+    webhookSent: webhook.sent,
+    emailSent: email.sent,
+  }
+}
+
+notify.configured = notifyWebhook.configured || notifyEmail.configured
+notify.kind = notifyWebhook.kind
+notify.emailConfigured = notifyEmail.configured
 
 const requireAI = () => {
   if (!groq.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
