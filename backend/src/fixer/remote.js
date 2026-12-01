@@ -36,7 +36,8 @@ export class RemoteChain {
     try {
       const res = await this.fetch(`${this.url}${path}`, {
         method: body ? 'POST' : 'GET',
-        headers: { 'X-SZ-Token': this.token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        // a personal account token (szu_…) goes as Bearer; the old shared site token as X-SZ-Token
+        headers: { ...(this.token.startsWith('szu_') ? { Authorization: `Bearer ${this.token}` } : { 'X-SZ-Token': this.token }), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(120_000),
       })

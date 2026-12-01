@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
 import { AlertLog, alertsFromSuspects } from './alerts.js'
+import { clearCookie, COOKIE, createAuth, isUserToken, parseCookies, sessionCookie } from './auth.js'
+import { openDb } from './db.js'
 import { analyzeSource } from './evidence.js'
 import { DEFAULT_FIX_MODELS, Groq, GroqChain } from './groq.js'
 import { CLI_TASKS } from './fixer/prompts.js'
@@ -63,6 +65,16 @@ const guard = createGuard({
 })
 
 const alertLog = new AlertLog(store)
+
+// Accounts: Postgres (DATABASE_URL, e.g. Neon) in production, JSON files locally
+const db = openDb(store)
+const SITE_URL = (env.SZ_SITE_URL || (ON_RENDER ? 'https://sentinal-zero-tawny.vercel.app' : 'http://localhost:5173')).replace(/\/$/, '')
+const auth = createAuth({ db, siteUrl: SITE_URL, aiCallsPerDay: Number(env.SZ_USER_AI_CALLS_PER_DAY ?? 200) })
+const SECURE_COOKIE = ON_RENDER || env.COOKIE_SECURE === '1'
+const needUser = (ctx) => {
+  if (!ctx.user) throw new HttpError(401, 'Log in first (website: Log in · CLI: sentinalzero login)')
+  return ctx.user
+}
 const notify = makeNotifier(env.ALERT_WEBHOOK_URL?.trim())
 
 const requireAI = () => {
@@ -189,18 +201,30 @@ const get = {
   '/api/advisories': async (qs) => githubAdvisories(qs),
   '/api/ai/status': async () => aiStatus(),
   '/api/watch': async () => ({ ...watcher.status(), handles: HANDLES }),
-  // GET /api/fix-reports -> reports uploaded by the CLI (sentinalzero fix --upload), newest first, without the body
-  '/api/fix-reports': async () => store.read('fix-reports.json', []).map(({ markdown, ...meta }) => ({ ...meta, size: markdown.length })),
-  // GET /api/fix-report?id=… -> one report with its Markdown
-  '/api/fix-report': async (qs) => {
-    const r = store.read('fix-reports.json', []).find((x) => x.id === qs.get('id'))
-    if (!r) throw new HttpError(404, 'Report not found')
-    return r
+  // GET /api/auth/me -> the logged-in user, or null
+  '/api/auth/me': { access: 'public', fn: async (_, ctx) => ({ user: ctx.user ?? null, storage: db.kind }) },
+  // GET /api/auth/device?code=ABCD-EFGH -> what the website's /link page shows before approving a CLI login
+  '/api/auth/device': { access: 'user', fn: async (qs) => auth.peekDevice(qs.get('code')) },
+  // GET /api/auth/tokens -> the CLI logins of this account
+  '/api/auth/tokens': { access: 'user', fn: async (_, ctx) => ({ tokens: await db.tokensOf(needUser(ctx).id) }) },
+  // GET /api/fix-reports -> this user's CLI fix reports, newest first, without the body
+  '/api/fix-reports': { access: 'user', fn: async (_, ctx) => db.reportsOf(needUser(ctx).id) },
+  // GET /api/fix-report?id=… -> one of this user's reports with its Markdown
+  '/api/fix-report': {
+    access: 'user',
+    fn: async (qs, ctx) => {
+      const r = await db.report(needUser(ctx).id, String(qs.get('id') ?? ''))
+      if (!r) throw new HttpError(404, 'Report not found')
+      return r
+    },
   },
-  // GET /api/cli/models -> the model chain the CLI gets through this backend
-  '/api/cli/models': async () => {
-    if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
-    return { models: await cliChain.chain() }
+  // GET /api/cli/models -> the model chain the CLI gets through this backend (logged-in users)
+  '/api/cli/models': {
+    access: 'user-or-site',
+    fn: async () => {
+      if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
+      return { models: await cliChain.chain() }
+    },
   },
   // GET /api/alerts -> newest first + whether the hash chain is intact
   '/api/alerts': async (qs) => ({ alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }),
@@ -231,8 +255,10 @@ const post = {
   // size, and the route is token-protected and on the tighter rate limit. Code arrives already redacted.
   '/api/cli/complete': {
     expensive: true,
-    fn: async (body) => {
+    access: 'user-or-site',
+    fn: async (body, ctx) => {
       if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
+      if (ctx.user) auth.chargeAI(ctx.user.id) // per-user daily limit on the owner's Groq key
       const system = CLI_TASKS[body.task]
       if (!system) throw new HttpError(400, 'Unknown task (expected fix, brief or ask)')
       const user = String(body.user ?? '')
@@ -243,24 +269,68 @@ const post = {
     },
   },
 
-  // POST /api/fix-reports { project, mode, markdown, summary } -> store a CLI fix report for the dashboard
+  /* ----- accounts ----- */
+  // POST /api/auth/signup { email, password } -> account + session cookie (website only)
+  '/api/auth/signup': {
+    expensive: true,
+    fn: async (body, ctx) => {
+      const { user, token } = await auth.signup(body)
+      ctx.cookies.push(sessionCookie(token, { secure: SECURE_COOKIE }))
+      return { user }
+    },
+  },
+  // POST /api/auth/login { email, password } -> session cookie (website only)
+  '/api/auth/login': {
+    expensive: true,
+    fn: async (body, ctx) => {
+      const { user, token } = await auth.login(body)
+      ctx.cookies.push(sessionCookie(token, { secure: SECURE_COOKIE }))
+      return { user }
+    },
+  },
+  // POST /api/auth/logout -> ends this session (website cookie or CLI token)
+  '/api/auth/logout': {
+    access: 'public',
+    fn: async (_, ctx) => {
+      await auth.logout(ctx.token)
+      ctx.cookies.push(clearCookie({ secure: SECURE_COOKIE }))
+      return { ok: true }
+    },
+  },
+  // CLI login (device flow): start -> user approves on the website -> poll returns the CLI's own token
+  '/api/auth/device/start': { access: 'public', expensive: true, fn: async (body) => auth.startDevice({ name: body.name }) },
+  '/api/auth/device/poll': { access: 'public', fn: async (body) => auth.pollDevice(String(body.deviceCode ?? '')) },
+  '/api/auth/device/approve': { access: 'user', fn: async (body, ctx) => auth.approveDevice(body.userCode, needUser(ctx), body.approve !== false) },
+  // POST /api/auth/tokens/revoke { id } -> sign a CLI out remotely
+  '/api/auth/tokens/revoke': {
+    access: 'user',
+    fn: async (body, ctx) => {
+      await db.removeTokenById(needUser(ctx).id, String(body.id ?? ''))
+      return { ok: true }
+    },
+  },
+
+  // POST /api/fix-reports { project, mode, markdown, summary, meta } -> store a CLI fix report in the user's account
   '/api/fix-reports': {
+    access: 'user',
     maxBody: 1024 * 1024,
-    fn: async (body) => {
+    fn: async (body, ctx) => {
+      const user = needUser(ctx)
       const markdown = String(body.markdown ?? '')
       if (!markdown.trim() || markdown.length > 800_000) throw new HttpError(400, 'markdown is required (max 800 KB)')
       const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
+      const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : null)
       const sm = body.summary ?? {}
-      const entry = {
-        id: randomUUID(),
-        at: new Date().toISOString(),
+      const m = body.meta ?? {}
+      const r = await db.addReport({
+        userId: user.id,
         project: String(body.project ?? 'project').slice(0, 120),
         mode: body.mode === 'applied' ? 'applied' : 'dry-run',
         summary: Object.fromEntries(['packages', 'vulnerable', 'vulns', 'critical', 'high', 'malware', 'kev', 'depChanges', 'codeChanges', 'review'].map((k) => [k, num(sm[k])])),
+        meta: { branch: str(m.branch, 120), commit: str(m.commit, 40), subdir: str(m.subdir, 200), cliVersion: str(m.cliVersion, 20) },
         markdown,
-      }
-      store.write('fix-reports.json', [entry, ...store.read('fix-reports.json', [])].slice(0, 50))
-      return { id: entry.id }
+      })
+      return { id: r.id, url: `${SITE_URL}/dashboard/reports?tab=fixes&report=${r.id}` }
     },
   },
 
@@ -370,14 +440,26 @@ const server = createServer(async (req, res) => {
   if (!get[pathname] && !post[pathname]) return send(404, { error: 'Not found' })
   if (!table?.[pathname]) return send(405, { error: 'Method not allowed' })
   const r = route(table[pathname])
+  const ctx = { user: null, site: false, token: null, cookies: [] }
   try {
-    guard(req, pathname, { expensive: Boolean(r.expensive) })
+    const { site } = guard(req, pathname, { expensive: Boolean(r.expensive), access: r.access ?? 'site' })
+    ctx.site = site
+    // who is calling: the website's session cookie, or a CLI's personal token (Authorization: Bearer szu_…)
+    const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    const token = isUserToken(bearer) ? bearer : parseCookies(req.headers.cookie)[COOKIE]
+    if (token) {
+      ctx.token = token
+      ctx.user = (await auth.resolve(token))?.user ?? null
+    }
+    if (r.access === 'user') needUser(ctx)
+    if (r.access === 'user-or-site' && !ctx.user && !site) throw new HttpError(401, 'Log in first: sentinalzero login')
     const input = req.method === 'POST' ? await readJson(req, r.maxBody ?? MAX_BODY) : searchParams
-    send(200, await r.fn(input))
+    const out = await r.fn(input, ctx)
+    send(200, out, ctx.cookies.length ? { 'Set-Cookie': ctx.cookies } : {})
   } catch (e) {
     const status = e instanceof HttpError ? e.status : (e.status ?? 500)
     if (status === 500) console.error(e)
-    send(status, { error: status === 500 ? 'Internal error' : e.message }, e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {})
+    send(status, { error: status === 500 ? 'Internal error' : e.message }, { ...(e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {}), ...(ctx.cookies.length ? { 'Set-Cookie': ctx.cookies } : {}) })
   }
 })
 
@@ -397,6 +479,13 @@ server.listen(port, HOST, async () => {
   // Keys in a cloud-synced folder end up on OneDrive/Dropbox/iCloud servers
   if (/onedrive|dropbox|icloud|google drive/i.test(process.cwd())) {
     console.warn('! This project is inside a cloud-synced folder, so backend/.env (your API keys) is uploaded there too. Move the project out of OneDrive, or set the keys as user environment variables instead of .env.')
+  }
+
+  try {
+    await db.init()
+    console.log(`Accounts: ${db.kind === 'postgres' ? 'Postgres (DATABASE_URL)' : 'JSON files in backend/data — set DATABASE_URL for accounts that survive redeploys'}; website ${SITE_URL}`)
+  } catch (e) {
+    console.error(`! Accounts database unreachable: ${e.message}`)
   }
 
   // persist today's Scrapingdog usage every 30 s

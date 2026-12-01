@@ -9,7 +9,10 @@ import { join } from 'node:path'
 export const CONFIG_DIR = join(homedir(), '.sentinalzero')
 export const CONFIG_FILE = join(CONFIG_DIR, 'config.json')
 
-const KEYS = { groqKey: 'GROQ_API_KEY', backendUrl: 'SZ_BACKEND_URL', backendToken: 'SZ_API_TOKEN', models: 'SZ_FIX_MODELS' }
+const KEYS = { groqKey: 'GROQ_API_KEY', backendUrl: 'SZ_BACKEND_URL', accountToken: 'SZ_USER_TOKEN', backendToken: 'SZ_API_TOKEN', models: 'SZ_FIX_MODELS' }
+
+// The hosted SentinalZero backend: an npm-installed CLI works with no setup (override with SZ_BACKEND_URL)
+export const DEFAULT_BACKEND = 'https://sentinalzero-s71i.onrender.com'
 
 export function readConfig() {
   try {
@@ -37,6 +40,7 @@ export function clearConfig() {
 export function applyConfig() {
   const cfg = readConfig()
   for (const [k, env] of Object.entries(KEYS)) if (cfg[k] && !process.env[env]) process.env[env] = cfg[k]
+  process.env.SZ_BACKEND_URL ||= DEFAULT_BACKEND
   return cfg
 }
 

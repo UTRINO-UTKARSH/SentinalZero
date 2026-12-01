@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { explainVuln, searchKind } from '../src/ai.js'
 import { DEFAULT_FIX_MODELS, GroqChain } from '../src/groq.js'
 import { FallbackChain, RemoteChain } from '../src/fixer/remote.js'
+import { CLI_VERSION, projectInfo } from './project.js'
 import { parseManifest } from '../src/lockfiles.js'
 import { runScan } from '../src/scan.js'
 import { applyEdits, fixRegion } from '../src/fixer/codefix.js'
@@ -34,7 +35,7 @@ export function makeChain() {
   })
   const backend = new RemoteChain({
     url: process.env.SZ_BACKEND_URL,
-    token: process.env.SZ_API_TOKEN,
+    token: process.env.SZ_USER_TOKEN || process.env.SZ_API_TOKEN,
     onWake: () => say(dim('  (waking up the SentinalZero backend — the first request can take up to a minute…)')),
   })
   return new FallbackChain(own, backend, {
@@ -48,8 +49,9 @@ export function makeChain() {
 
 // One line describing where AI comes from, for banners and `config`
 export function aiMode() {
-  if (process.env.GROQ_API_KEY) return `your Groq key (openai/gpt-oss-120b + fallbacks)${process.env.SZ_BACKEND_URL && process.env.SZ_API_TOKEN ? ', backend as backup' : ''}`
-  if (process.env.SZ_BACKEND_URL && process.env.SZ_API_TOKEN) return `the SentinalZero backend (${process.env.SZ_BACKEND_URL.replace(/^https?:\/\//, '')})`
+  const backend = process.env.SZ_BACKEND_URL && (process.env.SZ_USER_TOKEN || process.env.SZ_API_TOKEN)
+  if (process.env.GROQ_API_KEY) return `your Groq key (openai/gpt-oss-120b + fallbacks)${backend ? ', your SentinalZero account as backup' : ''}`
+  if (backend) return `the SentinalZero backend (${process.env.SZ_BACKEND_URL.replace(/^https?:\/\//, '')})`
   return null
 }
 
@@ -266,8 +268,11 @@ export async function fixProject(state, opts = {}) {
   }
 
   // report
+  const info = projectInfo(root)
   const run = {
-    project: basename(root),
+    project: info.name,
+    projectInfo: info,
+    cliVersion: CLI_VERSION,
     at: new Date().toISOString(),
     mode: dryRun || !write ? 'dry-run' : 'applied',
     backupDir,
@@ -290,8 +295,10 @@ export async function fixProject(state, opts = {}) {
   say('')
   say(bold(`Report: ${reportFile}`))
   ensureIgnored(root)
-  const meta = { project: run.project, mode: run.mode, markdown: md, summary: { ...summary, depChanges: depPlan.filter((c) => c.applied).length, codeChanges: codePlan.filter((c) => c.applied).length, review: regionResults.filter((r) => r.verdict === 'review').length } }
-  if (opts.upload) await uploadReport(meta)
+  const meta = { project: run.project, mode: run.mode, markdown: md, meta: { branch: info.branch, commit: info.commit, subdir: info.subdir, cliVersion: CLI_VERSION }, summary: { ...summary, depChanges: depPlan.filter((c) => c.applied).length, codeChanges: codePlan.filter((c) => c.applied).length, review: regionResults.filter((r) => r.verdict === 'review').length } }
+  // logged in -> the report goes to your dashboard automatically (unless --no-upload)
+  if (opts.upload || (process.env.SZ_USER_TOKEN && !opts.noUpload)) await uploadReport(meta)
+  else if (!process.env.SZ_USER_TOKEN) say(dim('Tip: run `sentinalzero login` and your reports will also appear in your dashboard.'))
   return { reportFile, meta }
 }
 
@@ -310,21 +317,23 @@ function ensureIgnored(root) {
 
 export async function uploadReport(meta) {
   const url = process.env.SZ_BACKEND_URL
-  const token = process.env.SZ_API_TOKEN
+  const token = process.env.SZ_USER_TOKEN
   if (!url || !token) {
-    say(yellow('To upload, set the dashboard URL and token: sentinalzero login'))
+    say(yellow('To send reports to your dashboard, log in first: sentinalzero login'))
     return null
   }
   try {
+    say(dim('Sending the report to your dashboard…'))
     const res = await fetch(`${url.replace(/\/$/, '')}/api/fix-reports`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-SZ-Token': token },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(meta),
       signal: AbortSignal.timeout(90_000),
     })
     const j = await res.json().catch(() => ({}))
+    if (res.status === 401) throw new Error('your login expired or was revoked — run sentinalzero login')
     if (!res.ok) throw new Error(j.error ?? `dashboard answered ${res.status}`)
-    say(green(`Uploaded to the dashboard (Reports › Code fixes), id ${j.id}`))
+    say(green(`✓ In your dashboard: ${j.url ?? `Reports › Code fixes (id ${j.id})`}`))
     return j.id
   } catch (e) {
     say(red(`Upload failed: ${e.message}`))

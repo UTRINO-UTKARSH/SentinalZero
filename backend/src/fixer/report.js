@@ -6,7 +6,10 @@ export function fixReport(run) {
   const s = run.summary
   L.push(`# SentinalZero fix report — ${run.project}`)
   L.push('')
+  const pi = run.projectInfo ?? {}
   L.push(`- **Date:** ${run.at}`)
+  if (pi.subdir || pi.branch || pi.commit) L.push(`- **Where:** ${[pi.subdir ? `folder \`${pi.subdir}\`` : null, pi.branch ? `branch \`${pi.branch}\`` : null, pi.commit ? `commit \`${pi.commit}\`` : null].filter(Boolean).join(' · ')}`)
+  if (run.cliVersion) L.push(`- **SentinalZero CLI:** v${run.cliVersion}`)
   L.push(`- **Mode:** ${run.mode === 'applied' ? 'changes applied (backups in `' + run.backupDir + '`)' : run.mode === 'dry-run' ? 'dry run — nothing was written' : run.mode}`)
   L.push(`- **Scanned:** ${s.packages} packages from ${run.manifests.length} dependency file(s), ${s.sourceFiles} source files`)
   L.push(`- **AI models:** ${run.models.length ? run.models.join(' → ') : 'not used'}${run.modelCalls ? ` · calls: ${Object.entries(run.modelCalls).map(([m, c]) => `${m} ${c.ok} ok${c.failed ? ` / ${c.failed} failed` : ''}`).join(', ')}` : ''}`)

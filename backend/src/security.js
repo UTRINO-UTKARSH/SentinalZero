@@ -48,19 +48,23 @@ export function createGuard({ token = '', allowedOrigins = [], trustProxy = fals
     return 0
   }
 
-  // Throws HttpError if the request must be refused.
-  return function guard(req, pathname, { expensive = false } = {}) {
+  // Throws HttpError if the request must be refused. Returns { site } = whether it carried the site token.
+  // access: 'site'   (default) only the website's proxy / an admin with SZ_API_TOKEN
+  //         'user'   a logged-in user (checked by the server); the site token is optional
+  //         'public' anyone (still rate-limited)
+  return function guard(req, pathname, { expensive = false, access = 'site' } = {}) {
     const origin = req.headers.origin
     if (origin && !origins.has(origin)) throw new HttpError(403, 'This origin is not allowed to use the SentinalZero API')
-    if (token && pathname !== '/api/health') {
-      const auth = String(req.headers.authorization ?? '')
-      const given = auth.startsWith('Bearer ') ? auth.slice(7) : (req.headers['x-sz-token'] ?? '')
-      if (!given || !sameToken(given, token)) throw new HttpError(401, 'Missing or wrong API token')
-    }
+    const auth = String(req.headers.authorization ?? '')
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : ''
+    const given = req.headers['x-sz-token'] ?? (bearer && !bearer.startsWith('szu_') ? bearer : '')
+    const site = !token || (Boolean(given) && sameToken(given, token))
+    if (access === 'site' && pathname !== '/api/health' && !site) throw new HttpError(401, 'Missing or wrong API token')
     const client = clientOf(req)
     for (const bucket of expensive ? ['default', 'expensive'] : ['default']) {
       const wait = take(bucket, client)
       if (wait) throw Object.assign(new HttpError(429, `Too many requests — try again in ${wait}s`), { retryAfter: wait })
     }
+    return { site }
   }
 }
