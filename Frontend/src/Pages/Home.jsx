@@ -58,7 +58,7 @@ export default function Home() {
   const hoursAgo = live?.newestHours ?? null;
 
   return (
-    <section className="relative h-screen w-full overflow-hidden bg-[#16161c] text-white">
+    <section className="relative h-screen w-full overflow-hidden bg-black text-white">
       <div ref={mount} className="absolute inset-0 cursor-crosshair" />
 
       {/* soft spotlight from the top */}

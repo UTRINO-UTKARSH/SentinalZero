@@ -460,19 +460,19 @@ function rbox(size, radius, mat, parent, pos, rot) {
 export function createGuardianScene(el, { name = "SentinalZero" } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setClearColor(0x16161c, 1);
+  renderer.setClearColor(0x000000, 1);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   el.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x16161c, 16, 40);
+  scene.fog = new THREE.Fog(0x000000, 14, 34);
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
   /* ---------- lights ---------- */
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x2a0808, 0.55));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x220000, 0.35));
   const sun = new THREE.DirectionalLight(0xffffff, 0.9);
   sun.position.set(2, 8, 6);
   sun.target.position.set(-3, -1.5, 0);
