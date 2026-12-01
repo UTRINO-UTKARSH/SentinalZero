@@ -1,6 +1,7 @@
 // Sign-in / sign-up page: SentinalZero branding on the left, the Clerk form on the right.
 /* eslint-disable react-refresh/only-export-components -- the Clerk theme lives next to the page it styles */
 import { Link } from 'react-router-dom'
+import BrandLogo from './BrandLogo'
 
 export const RED = '#e11d2e'
 
@@ -61,21 +62,7 @@ const POINTS = [
   { icon: '📊', title: 'Your reports, your account', text: 'Every scan and CLI fix report saved to your private dashboard.' },
 ]
 
-function Logo() {
-  return (
-    <Link to="/" className="flex items-center gap-2.5 font-bold text-white">
-      <span className="grid h-9 w-9 place-items-center rounded-full bg-red-600 shadow-[0_0_24px_rgba(225,29,46,0.45)]">
-        <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="white" strokeWidth="2.2">
-          <path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z" />
-          <path d="M8 12h2l1.5-3 2 6 1.5-3h1" />
-        </svg>
-      </span>
-      <span className="text-lg">
-        sentinal<span className="text-red-500">zero</span>
-      </span>
-    </Link>
-  )
-}
+const Logo = () => <BrandLogo />
 
 export default function AuthLayout({ mode = 'sign-in', children }) {
   return (
