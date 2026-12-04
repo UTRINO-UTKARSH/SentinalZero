@@ -190,7 +190,7 @@ function showConfig() {
   say(`  Groq key:        ${process.env.GROQ_API_KEY ? green(mask(process.env.GROQ_API_KEY)) : yellow('not set — run sentinalzero login')}${process.env.GROQ_API_KEY && !cfg.groqKey ? dim(' (from environment)') : ''}`)
   say(`  Account:         ${cfg.email && process.env.SZ_USER_TOKEN ? green(cfg.email) : yellow('not logged in — run sentinalzero login')}`)
   say(`  Server:          ${backendUrl()}`)
-  if (process.env.SZ_API_TOKEN) say(`  Admin token:     ${mask(process.env.SZ_API_TOKEN)}`)
+  if (process.env.SZ_API_TOKEN) say(yellow('  SZ_API_TOKEN is set but the CLI no longer uses it: run sentinalzero login'))
   say(`  CLI version:     ${CLI_VERSION}`)
   say(`  Models:          ${process.env.SZ_FIX_MODELS ?? 'openai/gpt-oss-120b + 4 fallbacks (default)'}`)
   say(`  AI comes from:   ${aiMode() ?? yellow('nowhere yet — AI is off (scan and version fixes still work)')}`)

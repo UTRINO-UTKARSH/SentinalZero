@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { makeEmailNotifier } from './email.js'
 import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
-import { AlertLog, alertsFromSuspects } from './alerts.js'
+import { alertsFromSuspects } from './alerts.js'
 import { clearCookie, COOKIE, createAuth, isUserToken, parseCookies, sessionCookie } from './auth.js'
 import { openDb } from './db.js'
 import { createClerkVerifier, looksLikeJwt } from './clerk.js'
@@ -19,7 +19,7 @@ import { createGuard, isLoopback, SECURITY_HEADERS } from './security.js'
 import { getSignals } from './signals.js'
 import { Store } from './store.js'
 import { PKG_NAME, VERSION } from './verify.js'
-import { Watcher } from './watcher.js'
+import { createSpaces } from './spaces.js'
 
 const env = process.env
 const store = new Store()
@@ -63,15 +63,19 @@ const guard = createGuard({
   allowedOrigins: (env.ALLOWED_ORIGINS ?? 'http://localhost:5173,http://127.0.0.1:5173').split(','),
   // behind Render's proxy every request comes from the proxy's address: rate-limit by X-Forwarded-For instead
   trustProxy: env.TRUST_PROXY === '1' || (ON_RENDER && env.TRUST_PROXY !== '0'),
+  proxyHops: Math.max(1, Number(env.TRUSTED_PROXY_HOPS ?? 1)),
   limits: { default: { perMinute: Number(env.RATE_LIMIT_PER_MINUTE ?? 120) }, expensive: { perMinute: Number(env.EXPENSIVE_RATE_LIMIT_PER_MINUTE ?? 20) } },
 })
-
-const alertLog = new AlertLog(store)
 
 // Accounts: Postgres (DATABASE_URL, e.g. Neon) in production, JSON files locally
 const db = openDb(store)
 const SITE_URL = (env.SZ_SITE_URL || (ON_RENDER ? 'https://sentinal-zero-tawny.vercel.app' : 'http://localhost:5173')).replace(/\/$/, '')
-const auth = createAuth({ db, siteUrl: SITE_URL, aiCallsPerDay: Number(env.SZ_USER_AI_CALLS_PER_DAY ?? 200) })
+const auth = createAuth({ db, siteUrl: SITE_URL, aiCallsPerDay: Number(env.SZ_USER_AI_CALLS_PER_DAY ?? 200), searchesPerDay: Number(env.SZ_USER_SEARCHES_PER_DAY ?? 100) })
+// The owner's account(s): comma-separated ids as /api/auth/me shows them (clerk_user_…). Ids, not emails.
+const ADMINS = new Set((env.SZ_ADMIN_USER_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+const isAdmin = (user) => Boolean(user) && ADMINS.has(user.id)
+// Old email + password sign-up / login. The website uses Clerk, so these stay off unless asked for.
+const PASSWORD_LOGIN = env.SZ_PASSWORD_LOGIN === '1'
 const SECURE_COOKIE = ON_RENDER || env.COOKIE_SECURE === '1'
 // Website logins made with Clerk (the frontend sends Clerk's session token; we verify it with Clerk's public keys)
 const clerk = createClerkVerifier({
@@ -79,7 +83,7 @@ const clerk = createClerkVerifier({
   issuer: env.CLERK_ISSUER,
   authorizedParties: [SITE_URL, 'http://localhost:5173', 'http://127.0.0.1:5173', ...(env.ALLOWED_ORIGINS ?? '').split(',')],
 })
-async function clerkUser(token, emailHint) {
+async function clerkUser(token) {
   if (!clerk) return null // not configured: treat as signed out (account-only routes explain why)
   let c = null
   try {
@@ -88,8 +92,16 @@ async function clerkUser(token, emailHint) {
     console.warn(`Clerk: ${e.message}`) // Clerk's keys unreachable: don't break routes that don't need a user
   }
   if (!c) return null
-  const hint = /^[^\s@]{1,64}@[^\s@]{1,190}$/.test(String(emailHint ?? '')) ? String(emailHint).toLowerCase() : null
-  const u = await db.upsertExternalUser({ id: `clerk_${c.sub}`, email: c.email ?? hint ?? `${c.sub}@users.clerk` })
+  // only an email that is inside the signed token is believed; one sent by the browser could be anyone's
+  const id = `clerk_${c.sub}`
+  const placeholder = `${c.sub}@users.clerk`
+  let u
+  try {
+    u = await db.upsertExternalUser({ id, email: c.email ?? placeholder })
+  } catch (e) {
+    if (!c.email) throw e
+    u = await db.upsertExternalUser({ id, email: placeholder }) // that email already belongs to another row
+  }
   return { id: u.id, email: u.email, createdAt: u.createdAt }
 }
 const needUser = (ctx) => {
@@ -148,15 +160,33 @@ async function newsScan(packages) {
   return buildSuspects(results, list, stack)
 }
 
-const watcher = new Watcher({
+// The webhook, alert email and the scheduled (credit-spending) news scan belong to the owner: other
+// accounts must not receive on, or spend through, the owner's channels.
+const silent = Object.assign(async () => ({ sent: false }), { configured: false, kind: null, emailConfigured: false })
+const spaces = createSpaces({
   store,
-  alertLog,
-  notify,
-  runScan: (pkgs, opts) => runScan(pkgs, { ...opts, signalLimit: SIGNAL_LIMIT }),
-  newsScan: sd.configured && groq.configured ? newsScan : null,
-  intervalMinutes: Number(env.WATCH_INTERVAL_MINUTES ?? 60),
-  newsEvery: Number(env.WATCH_NEWS_EVERY ?? 6),
+  options: (userId) => ({
+    notify: ADMINS.has(userId) ? notify : silent,
+    runScan: (pkgs, opts) => runScan(pkgs, { ...opts, signalLimit: SIGNAL_LIMIT }),
+    newsScan: ADMINS.has(userId) && sd.configured && groq.configured ? newsScan : null,
+    intervalMinutes: Number(env.WATCH_INTERVAL_MINUTES ?? 60),
+    newsEvery: Number(env.WATCH_NEWS_EVERY ?? 6),
+  }),
 })
+
+// credit counts and key labels are the owner's business
+const publicMeta = ({ query, newsQuery, freshness, page, cached, errors, configured }) => ({
+  query,
+  newsQuery,
+  freshness,
+  page,
+  cached,
+  configured,
+  errors: (errors ?? []).map((e) => String(e).replace(/\s*\(…[^)]*\)/g, '')),
+})
+const passwordLogin = () => {
+  if (!PASSWORD_LOGIN) throw new HttpError(404, 'Email and password login is turned off. Sign in on the website.')
+}
 
 /* ---------------- GitHub Advisories (proxied: optional token, and the package list stays server-side) ---------------- */
 
@@ -205,22 +235,29 @@ async function githubAdvisories(qs) {
 /* ---------------- routes ---------------- */
 
 // expensive: spends Scrapingdog credits / Groq tokens or fans out to many public APIs -> tighter rate limit
+// access: 'user' (default, a signed-in account) · 'admin' (the owner) · 'public' (anyone).
+// The website's proxy adds the site token for every visitor, so that token never grants access to data.
+// spend: 'ai' | 'search' counts against the account's daily budget.
 const get = {
   // GET /api/health — public (Render's health check uses it), so it says only "up", nothing about keys or credits
-  '/api/health': async () => ({ ok: true }),
+  '/api/health': { access: 'public', fn: async () => ({ ok: true }) },
 
-  // GET /api/status            (add ?refresh=1 to re-check each key's credits via the Account API) — needs the token
-  '/api/status': async (qs) => ({
-    ok: true,
-    scrapingdog: qs.get('refresh') ? await sd.refreshAccounts() : sd.stats(),
-    ai: await aiStatus(),
-    auth: Boolean(TOKEN),
-  }),
+  // GET /api/status            (add ?refresh=1 to re-check each key's credits via the Account API) — owner only
+  '/api/status': {
+    access: 'admin',
+    fn: async (qs) => ({
+      ok: true,
+      scrapingdog: qs.get('refresh') ? await sd.refreshAccounts() : sd.stats(),
+      ai: await aiStatus(),
+      auth: Boolean(TOKEN),
+    }),
+  },
 
   // GET /api/signals?q=chalk&packages=chalk,debug&freshness=m  (+ sq / nq: query overrides from smart search)
   '/api/signals': {
     expensive: true,
-    fn: async (qs) => {
+    spend: 'search',
+    fn: async (qs, ctx) => {
       if (!sd.configured) throw new HttpError(503, 'SCRAPINGDOG_API_KEY is not set on the server')
       const q = (qs.get('q') ?? '').slice(0, 120)
       const packages = (qs.get('packages') ?? '')
@@ -233,24 +270,28 @@ const get = {
       const fresh = qs.get('fresh') === '1'
       const page = Math.min(Math.max(Number.parseInt(qs.get('page') ?? '0', 10) || 0, 0), 9)
       const overrides = { search: (qs.get('sq') ?? '').slice(0, 160), news: (qs.get('nq') ?? '').slice(0, 100) }
-      return getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh, page, overrides })
+      const out = await getSignals(sd, { q, packages, ecosystem, freshness, maxXEnrich: MAX_X_ENRICH, fresh, page, overrides })
+      return isAdmin(ctx.user) ? out : { ...out, meta: publicMeta({ ...out.meta, configured: true }) }
     },
   },
 
   // GET /api/evidence?url=https://github.com/...
   '/api/evidence': {
     expensive: true,
-    fn: async (qs) => {
+    spend: 'search',
+    fn: async (qs, ctx) => {
       const url = qs.get('url')
       if (!url) throw new HttpError(400, 'Missing url')
-      return { ...(await analyzeSource(sd, url)), ...sd.stats() }
+      const out = await analyzeSource(sd, url)
+      return isAdmin(ctx.user) ? { ...out, ...sd.stats() } : out
     },
   },
 
   // GET /api/advisories?ecosystem=npm&severity=high&affects=lodash
-  '/api/advisories': async (qs) => githubAdvisories(qs),
+  // public: the home page shows these to visitors who aren't signed in
+  '/api/advisories': { access: 'public', fn: async (qs) => githubAdvisories(qs) },
   '/api/ai/status': async () => aiStatus(),
-  '/api/watch': async () => ({ ...watcher.status(), handles: HANDLES }),
+  '/api/watch': async (_, ctx) => ({ ...spaces.get(ctx.user.id).watcher.status(), handles: HANDLES }),
   // GET /api/auth/me -> the logged-in user, or null
   '/api/auth/me': { access: 'public', fn: async (_, ctx) => ({ user: ctx.user ?? null, storage: db.kind }) },
   // GET /api/auth/device?code=ABCD-EFGH -> what the website's /link page shows before approving a CLI login
@@ -270,14 +311,16 @@ const get = {
   },
   // GET /api/cli/models -> the model chain the CLI gets through this backend (logged-in users)
   '/api/cli/models': {
-    access: 'user-or-site',
     fn: async () => {
       if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
       return { models: await cliChain.chain() }
     },
   },
   // GET /api/alerts -> newest first + whether the hash chain is intact
-  '/api/alerts': async (qs) => ({ alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }),
+  '/api/alerts': async (qs, ctx) => {
+    const { alertLog } = spaces.get(ctx.user.id)
+    return { alerts: alertLog.list({ limit: Math.min(Number(qs.get('limit')) || 200, 1000) }), integrity: alertLog.verify() }
+  },
 }
 
 const post = {
@@ -305,10 +348,9 @@ const post = {
   // size, and the route is token-protected and on the tighter rate limit. Code arrives already redacted.
   '/api/cli/complete': {
     expensive: true,
-    access: 'user-or-site',
-    fn: async (body, ctx) => {
+    spend: 'ai',
+    fn: async (body) => {
       if (!cliChain.configured) throw new HttpError(503, 'GROQ_API_KEY is not set on the server')
-      if (ctx.user) auth.chargeAI(ctx.user.id) // per-user daily limit on the owner's Groq key
       const system = CLI_TASKS[body.task]
       if (!system) throw new HttpError(400, 'Unknown task (expected fix, brief or ask)')
       const user = String(body.user ?? '')
@@ -322,8 +364,10 @@ const post = {
   /* ----- accounts ----- */
   // POST /api/auth/signup { email, password } -> account + session cookie (website only)
   '/api/auth/signup': {
+    access: 'public',
     expensive: true,
     fn: async (body, ctx) => {
+      passwordLogin()
       const { user, token } = await auth.signup(body)
       ctx.cookies.push(sessionCookie(token, { secure: SECURE_COOKIE }))
       return { user }
@@ -331,8 +375,10 @@ const post = {
   },
   // POST /api/auth/login { email, password } -> session cookie (website only)
   '/api/auth/login': {
+    access: 'public',
     expensive: true,
     fn: async (body, ctx) => {
+      passwordLogin()
       const { user, token } = await auth.login(body)
       ctx.cookies.push(sessionCookie(token, { secure: SECURE_COOKIE }))
       return { user }
@@ -385,21 +431,37 @@ const post = {
   },
 
   // POST /api/watch { enabled, appName, packages, profile } -> background monitoring settings
-  '/api/watch': { maxBody: MAX_FILE_BODY, fn: async (body) => ({ ...watcher.configure(body), handles: HANDLES }) },
+  '/api/watch': {
+    maxBody: MAX_FILE_BODY,
+    fn: async (body, ctx) => {
+      const { watcher } = spaces.get(ctx.user.id)
+      if (body.enabled) spaces.register(ctx.user.id)
+      return { ...watcher.configure(body), handles: HANDLES }
+    },
+  },
   // POST /api/watch/run -> run the watcher now (for testing, or right after changing packages)
-  '/api/watch/run': { expensive: true, fn: async () => ({ result: await watcher.run({ force: true }), ...watcher.status() }) },
+  '/api/watch/run': {
+    expensive: true,
+    spend: 'search',
+    fn: async (_, ctx) => {
+      const { watcher } = spaces.get(ctx.user.id)
+      return { result: await watcher.run({ force: true }), ...watcher.status() }
+    },
+  },
 
   // ① AI filter (connects News -> Package test). Early warnings are also written to the alert history.
   '/api/ai/filter': {
     expensive: true,
-    fn: async (body) => {
+    spend: 'ai',
+    fn: async (body, ctx) => {
       requireAI()
       const items = (Array.isArray(body.items) ? body.items : []).filter((it) => it && it.id && it.title).slice(0, 40)
       const stack = stackFrom(body.packages)
       const { results, errors, skipped, model } = await filterItems(groq, items)
       const suspects = await buildSuspects(results, items, stack)
+      const { alertLog } = spaces.get(ctx.user.id)
       const logged = alertsFromSuspects(suspects, 'news').map((a) => alertLog.add(a)).filter(Boolean)
-      if (logged.length) await notify(logged.map((e) => e.record), String(body.appName ?? 'your app').slice(0, 80))
+      if (logged.length && isAdmin(ctx.user)) await notify(logged.map((e) => e.record), String(body.appName ?? 'your app').slice(0, 80))
       return { results, suspects, model, errors, skipped }
     },
   },
@@ -407,6 +469,7 @@ const post = {
   // ② smart input parser
   '/api/ai/parse': {
     expensive: true,
+    spend: 'ai',
     fn: async (body) => {
       requireAI()
       return parsePackagesAI(groq, body.text, body.ecosystem === 'pypi' ? 'pypi' : 'npm')
@@ -417,6 +480,7 @@ const post = {
   // ④ AI report analysis: executive summary + action plan from a package test's facts
   '/api/ai/report': {
     expensive: true,
+    spend: 'ai',
     fn: async (body) => {
       requireAI()
       return explainReport(groq, body)
@@ -426,6 +490,7 @@ const post = {
   // ⑤ developer brief for one advisory: { id, name, version, ecosystem }
   '/api/ai/vuln': {
     expensive: true,
+    spend: 'ai',
     fn: async (body) => {
       requireAI()
       return explainVuln(groq, body)
@@ -434,6 +499,7 @@ const post = {
 
   '/api/ai/search': {
     expensive: true,
+    spend: 'ai',
     fn: async (body) => {
       requireAI()
       return planSearch(groq, body.q, stackFrom(body.packages).map((p) => p.name))
@@ -490,24 +556,26 @@ const server = createServer(async (req, res) => {
   if (!get[pathname] && !post[pathname]) return send(404, { error: 'Not found' })
   if (!table?.[pathname]) return send(405, { error: 'Method not allowed' })
   const r = route(table[pathname])
-  const ctx = { user: null, site: false, token: null, cookies: [] }
+  const ctx = { user: null, token: null, cookies: [] }
   try {
-    const { site } = guard(req, pathname, { expensive: Boolean(r.expensive), access: r.access ?? 'site' })
-    ctx.site = site
+    const access = r.access ?? 'user'
+    guard(req, pathname, { expensive: Boolean(r.expensive), access })
     // who is calling: the website's session cookie, or a CLI's personal token (Authorization: Bearer szu_…)
     const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const token = isUserToken(bearer) ? bearer : parseCookies(req.headers.cookie)[COOKIE]
     if (looksLikeJwt(bearer)) {
       ctx.clerkMissing = !clerk
-      ctx.user = await clerkUser(bearer, req.headers['x-sz-email'])
+      ctx.user = await clerkUser(bearer)
     }
     else if (token) {
       ctx.token = token
       ctx.user = (await auth.resolve(token))?.user ?? null
     }
-    if (r.access === 'user') needUser(ctx)
-    if (r.access === 'user-or-site' && !ctx.user && !site) throw new HttpError(401, 'Log in first: sentinalzero login')
+    if (access !== 'public') needUser(ctx)
+    if (access === 'admin' && !isAdmin(ctx.user)) throw new HttpError(403, 'Only the owner of this server can see this')
     const input = req.method === 'POST' ? await readJson(req, r.maxBody ?? MAX_BODY) : searchParams
+    if (r.spend === 'ai') auth.chargeAI(ctx.user.id)
+    if (r.spend === 'search') auth.chargeSearch(ctx.user.id)
     const out = await r.fn(input, ctx)
     send(200, out, ctx.cookies.length ? { 'Set-Cookie': ctx.cookies } : {})
   } catch (e) {
@@ -551,13 +619,8 @@ server.listen(port, HOST, async () => {
   else if (ai.error) console.warn(`AI: ${ai.error}`)
   else console.log(`AI: Groq, model ${ai.model} (max ${groq.maxPromptTokens} tokens per prompt + ${groq.maxOutputTokens} out, one call at a time)`)
 
-  watcher.start()
-  const w = watcher.status()
-  console.log(
-    `Watcher: every ${w.intervalMinutes} min, ${w.enabled ? `${w.packages} packages` : 'off until you enable it in the dashboard'}; webhook ${w.webhook ?? 'not set (ALERT_WEBHOOK_URL)'}${w.news ? '; news scan on' : ''}`,
-  )
-  const integrity = alertLog.verify()
-  if (!integrity.ok) console.warn(`! Alert history failed its integrity check at record ${integrity.brokenAt}: ${integrity.reason}`)
+  console.log(`Watchers resumed: ${spaces.startAll()} account(s)`)
+  if (!ADMINS.size) console.warn('! SZ_ADMIN_USER_IDS is not set: alert webhook/email, the scheduled news scan and /api/status are off for everyone.')
 
   if (!sd.configured) {
     console.warn('No Scrapingdog key set: /api/signals and /api/evidence will return 503. Copy .env.example to .env and set SCRAPINGDOG_API_KEYS.')

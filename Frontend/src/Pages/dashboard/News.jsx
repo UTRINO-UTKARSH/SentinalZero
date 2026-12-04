@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import EarlyWarnings from '../../components/EarlyWarnings'
+import LazyList from '../../components/LazyList'
+import OrgAvatar from '../../components/OrgAvatar'
 import { Button, Card, CredibilityBar, Empty, Icon, PageHeader, SeverityBadge, Spinner, Tag } from '../../components/ui'
 import { aiFilter, aiSearch, isQuestion, useAiStatus } from '../../lib/ai'
 import { AI_TYPE, analyzeSource, communitySignals, CREDIBILITY, fastSources, rankNews, relatedSearches } from '../../lib/news'
@@ -136,7 +138,6 @@ export default function News() {
   const errors = [...(current.fast?.errors ?? []), ...(current.community?.error ? [`Scrapingdog: ${current.community.error}`] : [])]
   const hasMore = Boolean(current.fast?.hasMore || current.community?.hasMore) && page + 1 < MAX_PAGES
   const related = relatedSearches(query, packages, current.community?.related ?? [])
-  const scrapingdogMeta = current.community ? { ...current.community.meta, fallback: Boolean(current.community.fallback) } : null
 
   const go = (q, p = 1, { exact: ex = false } = {}) => {
     const next = {}
@@ -167,7 +168,7 @@ export default function News() {
           e.preventDefault()
           search(input)
         }}
-        className="flex items-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/70 p-2 pl-4 focus-within:border-red-500/50"
+        className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-900/70 p-2 pl-5 shadow-xl shadow-red-950/30 focus-within:border-red-500/50"
       >
         <Icon name="search" className="h-5 w-5 text-zinc-500" />
         <input
@@ -315,11 +316,9 @@ export default function News() {
           ) : (
             <>
               {confident.length > 0 ? (
-                <ul className="space-y-3">
-                  {confident.map((item) => (
-                    <NewsItem key={item.id} item={item} />
-                  ))}
-                </ul>
+                <LazyList key={`${key}|${source}|${mineOnly}`} items={confident} className="space-y-3">
+                  {(item) => <NewsItem key={item.id} item={item} />}
+                </LazyList>
               ) : (
                 <div className="rounded-2xl border border-dashed border-white/10 px-5 py-6 text-sm text-zinc-400">
                   No high-confidence results{query ? ` for “${query}”` : ''}. The lower-confidence ones are below.
@@ -340,11 +339,9 @@ export default function News() {
                     </span>
                   </button>
                   {showLow && (
-                    <ul className="mt-3 space-y-3 opacity-80">
-                      {low.map((item) => (
-                        <NewsItem key={item.id} item={item} />
-                      ))}
-                    </ul>
+                    <LazyList key={`${key}|${source}|${mineOnly}`} items={low} className="mt-3 space-y-3 opacity-80">
+                      {(item) => <NewsItem key={item.id} item={item} />}
+                    </LazyList>
                   )}
                 </div>
               )}
@@ -445,69 +442,9 @@ export default function News() {
               </ul>
             </div>
           </Card>
-
-          <ScrapingdogStatus meta={scrapingdogMeta} loading={loadingCommunity} />
         </div>
       </div>
     </>
-  )
-}
-
-function ScrapingdogStatus({ meta, loading }) {
-  const connected = meta && !meta.fallback && meta.configured !== false
-  const used = meta?.creditsUsedToday
-  const limit = meta?.dailyCreditLimit
-  return (
-    <Card
-      title="Scrapingdog"
-      right={
-        !loading && (
-          <span className={`flex items-center gap-1.5 text-xs ${connected ? 'text-emerald-400' : 'text-amber-300'}`}>
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-amber-300'}`} />
-            {connected ? 'Connected' : 'Not connected'}
-          </span>
-        )
-      }
-    >
-      {loading ? (
-        <p className="text-xs text-zinc-500">Checking…</p>
-      ) : connected ? (
-        <div className="space-y-3 text-xs text-zinc-400">
-          <div>
-            <div className="flex justify-between">
-              <span>Credits used today</span>
-              <span className="tabular-nums text-zinc-200">
-                {used} / {limit}
-              </span>
-            </div>
-            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
-              <div className="h-full rounded-full bg-red-500" style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} />
-            </div>
-          </div>
-          {meta.keys != null && (
-            <div className="flex justify-between">
-              <span>API keys</span>
-              <span className="text-zinc-200">
-                {meta.activeKeys} of {meta.keys} active
-              </span>
-            </div>
-          )}
-          {meta.remainingCredits != null && (
-            <div className="flex justify-between">
-              <span>Credits left (all keys)</span>
-              <span className="tabular-nums text-zinc-200">{meta.remainingCredits.toLocaleString()}</span>
-            </div>
-          )}
-          <div>GitHub, X, Reddit, news and blog results are live{meta.cached ? ' (cached)' : ''}.</div>
-          {meta.query && <div className="break-words font-mono text-[10px] text-zinc-600">{meta.query}</div>}
-        </div>
-      ) : (
-        <p className="text-xs leading-relaxed text-zinc-500">
-          The backend isn&apos;t reachable or has no API key, so only Hacker News and GitHub Advisories are shown. Start{' '}
-          <code className="text-zinc-300">backend</code> with <code className="text-zinc-300">SCRAPINGDOG_API_KEYS</code> set for GitHub, X, Reddit, news and blog results.
-        </p>
-      )}
-    </Card>
   )
 }
 
@@ -626,12 +563,12 @@ function NewsItem({ item }) {
   const style = SOURCE_STYLE[item.source] ?? SOURCE_STYLE.Blog
   return (
     <li
-      className={`group rounded-2xl border p-4 transition hover:border-white/15 ${
+      className={`group sz-panel sz-lift sz-reveal border p-4 ${
         item.contested ? 'border-red-500/30 bg-red-500/[0.04]' : item.matched.length ? 'border-red-500/20 bg-zinc-900/60' : 'border-white/[0.07] bg-zinc-900/40'
       }`}
     >
       <div className="flex gap-3">
-        <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-xs font-bold ${style.cls}`}>{style.badge}</span>
+        <OrgAvatar url={item.url} badge={style.badge} tone={style.cls} name={item.publisher ?? item.source} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
             <span className="font-medium text-zinc-300">{item.source}</span>

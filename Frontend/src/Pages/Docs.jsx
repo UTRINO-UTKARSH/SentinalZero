@@ -34,7 +34,8 @@ export default function Docs() {
 
   return (
     <div className="min-h-screen bg-[#08080a] text-zinc-200">
-      <div className="pointer-events-none fixed inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(225,29,46,0.10),transparent_65%)]" />
+      <div className="sz-backdrop" />
+      <div aria-hidden className="sz-progress" />
 
       {/* top bar */}
       <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#08080a]/90 backdrop-blur">
@@ -62,7 +63,7 @@ export default function Docs() {
       <div className="relative mx-auto grid max-w-7xl gap-10 px-4 py-10 sm:px-8 lg:grid-cols-[230px_minmax(0,1fr)]">
         {/* contents */}
         <aside className="hidden lg:block">
-          <nav className="sticky top-24 space-y-4 text-sm">
+          <nav className="sz-panel sticky top-24 max-h-[calc(100vh-7rem)] space-y-4 overflow-y-auto p-5 text-sm">
             {SECTIONS.map((s) => (
               <div key={s.id}>
                 <a href={`#${s.id}`} className={`block font-semibold ${active === s.id ? 'text-red-400' : 'text-zinc-200 hover:text-white'}`}>
@@ -485,7 +486,7 @@ function Pill({ c, children }) {
 
 function Choice({ title, to, children }) {
   return (
-    <a href={to} className="block rounded-2xl border border-white/[0.08] bg-zinc-900/50 p-4 transition hover:border-red-500/40 hover:bg-red-500/[0.04]">
+    <a href={to} className="sz-panel sz-lift sz-reveal block p-5">
       <div className="font-semibold text-white">{title}</div>
       <div className="mt-1 text-sm text-zinc-400">{children}</div>
     </a>

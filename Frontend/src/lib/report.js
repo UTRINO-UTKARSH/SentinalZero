@@ -99,7 +99,7 @@ export function reportMarkdown(report, ws, scan, ai) {
   L.push(`- Risk score: **${report.riskScore}/100** (${riskLabel(report.riskScore)})`)
   L.push(`- Vulnerable packages: **${report.affected.length}** of ${report.results.length} (${report.exposure.direct} direct, ${report.exposure.indirect} indirect, ${report.exposure.dev} dev)`)
   L.push(`- Issues: ${report.issues.length} — ${SEVERITY_ORDER.map((s) => `${SEVERITY_LABEL[s]} ${sev[s]}`).join(', ')}`)
-  L.push(`- Exploited in the wild (malware + CISA KEV): **${report.exploited}**`)
+  L.push(`- Exploited in the wild (malware + CISA KEV): **${report.exploited}**${scan?.summary?.kevUnknown ? ' (INCOMPLETE: CISA KEV was unreachable)' : ''}`)
   L.push(`- Issues fixable by upgrading: ${report.fixCoverage}%`)
   if (scan.summary?.moneyAtRisk) L.push(`- Estimated money at risk: ${money(scan.summary.moneyAtRisk.low, scan.summary.moneyAtRisk.currency)} – ${money(scan.summary.moneyAtRisk.high, scan.summary.moneyAtRisk.currency)}`)
   if (ai?.summary || ai?.headline) {

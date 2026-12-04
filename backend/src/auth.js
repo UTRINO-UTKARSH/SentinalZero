@@ -55,7 +55,12 @@ export function parseCookies(header) {
   const out = {}
   for (const part of String(header ?? '').split(';')) {
     const i = part.indexOf('=')
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim())
+    if (i <= 0) continue
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim())
+    } catch {
+      /* a malformed value is not a session: ignore it */
+    }
   }
   return out
 }
@@ -70,7 +75,7 @@ export const clearCookie = ({ secure = true } = {}) => [`${COOKIE}=`, 'Path=/', 
 const days = (d) => new Date(Date.now() + d * 86400_000).toISOString()
 const publicUser = (u) => ({ id: u.id, email: u.email, createdAt: u.createdAt })
 
-export function createAuth({ db, siteUrl, aiCallsPerDay = 200, now = () => Date.now() }) {
+export function createAuth({ db, siteUrl, aiCallsPerDay = 200, searchesPerDay = 100, now = () => Date.now() }) {
   const failures = new Map() // email -> { count, until }
   const devices = new Map() // sha256(deviceCode) -> { userCode, name, expires, status, token?, email? }
   const byUserCode = new Map() // userCode -> device hash
@@ -179,6 +184,15 @@ export function createAuth({ db, siteUrl, aiCallsPerDay = 200, now = () => Date.
       devices.delete(h)
       byUserCode.delete(d.userCode)
       return d.status === 'approved' ? { status: 'approved', token: d.token, email: d.email } : { status: 'denied' }
+    },
+
+    /* ----- per-user budget for web searches (the owner's Scrapingdog credits) ----- */
+    chargeSearch(userId) {
+      const key = `search|${new Date(now()).toISOString().slice(0, 10)}|${userId}`
+      const n = (aiUse.get(key) ?? 0) + 1
+      if (n > searchesPerDay) throw new HttpError(429, `Daily web search limit reached (${searchesPerDay}). Try again tomorrow.`)
+      aiUse.set(key, n)
+      return { used: n, limit: searchesPerDay }
     },
 
     /* ----- per-user AI budget (the owner's Groq key) ----- */

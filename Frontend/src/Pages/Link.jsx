@@ -115,7 +115,7 @@ function Shell({ children }) {
         <div className="mb-8 flex justify-center">
           <BrandLogo />
         </div>
-        <div className="rounded-2xl border border-white/[0.08] bg-[#0e0e12]/90 p-6 shadow-[0_30px_80px_rgba(0,0,0,0.6)] sm:p-7">{children}</div>
+        <div className="rounded-[2rem] border border-white/[0.08] bg-[#0e0e12]/90 p-6 shadow-[0_30px_80px_rgba(0,0,0,0.6)] sm:p-7">{children}</div>
         <p className="mt-6 text-center text-xs text-zinc-500">
           <RouterLink to="/dashboard" className="hover:text-zinc-300">Go to dashboard</RouterLink>
         </p>

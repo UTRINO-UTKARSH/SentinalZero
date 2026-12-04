@@ -1,1 +1,104 @@
 @import "tailwindcss";
+
+/* Shared look for every page except Home. Class-based and opt-in. In the components layer, so
+   Tailwind utilities (state colours on borders and backgrounds) still win. */
+@layer components {
+  .sz-panel {
+    border-radius: 1.5rem;
+    border: 1px solid rgb(255 255 255 / 0.07);
+    background-color: rgb(24 24 27 / 0.55);
+    background-image: linear-gradient(155deg, rgb(255 255 255 / 0.05), transparent 42%, rgb(225 29 46 / 0.045));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.06),
+      0 20px 44px -28px rgb(0 0 0 / 0.95);
+  }
+  .sz-lift {
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .sz-lift:hover {
+    border-color: rgb(225 29 46 / 0.35);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 24px 48px -26px rgb(225 29 46 / 0.35);
+  }
+  .sz-backdrop {
+    pointer-events: none;
+    position: fixed;
+    inset: 0;
+    background-image:
+      radial-gradient(60rem 30rem at 75% -10%, rgb(225 29 46 / 0.17), transparent 65%),
+      radial-gradient(40rem 30rem at 0% 55%, rgb(225 29 46 / 0.07), transparent 70%),
+      radial-gradient(50rem 32rem at 100% 100%, rgb(225 29 46 / 0.08), transparent 70%),
+      radial-gradient(rgb(255 255 255 / 0.055) 1px, transparent 1px);
+    background-size: auto, auto, auto, 26px 26px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sz-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+/* a lifted or revealed panel makes its own layer: keep the one in use (and its tooltip) on top */
+@layer components {
+  li.sz-panel:hover,
+  li.sz-panel:focus-within {
+    position: relative;
+    z-index: 10;
+  }
+}
+
+/* Motion: CSS only, opacity and movement only, and off for people who ask for reduced motion.
+   `translate` and `scale` are used so they don't fight the hover lift, which uses `transform`. */
+@media (prefers-reduced-motion: no-preference) {
+  .sz-enter {
+    animation: sz-rise 0.45s ease-out backwards;
+  }
+  .sz-press:active:not(:disabled) {
+    scale: 0.96;
+  }
+
+  /* scroll effects: browsers without scroll timelines simply show everything as normal */
+  @supports (animation-timeline: view()) {
+    .sz-reveal {
+      animation: sz-rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+    .sz-progress {
+      animation: sz-grow linear both;
+      animation-timeline: scroll(root);
+    }
+  }
+}
+
+/* the reading progress line only exists where it can move */
+.sz-progress {
+  display: none;
+}
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .sz-progress {
+      display: block;
+      position: fixed;
+      inset: 0 0 auto 0;
+      z-index: 60;
+      height: 2px;
+      transform-origin: left;
+      background: linear-gradient(90deg, #b91c1c, #f87171);
+    }
+  }
+}
+
+@keyframes sz-rise {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+}
+@keyframes sz-grow {
+  from {
+    scale: 0 1;
+  }
+}

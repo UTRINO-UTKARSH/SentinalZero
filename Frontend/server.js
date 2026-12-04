@@ -104,8 +104,11 @@ async function proxy(req, res, url) {
   const headers = { Accept: 'application/json' }
   if (req.headers['content-type']) headers['Content-Type'] = req.headers['content-type']
   if (TOKEN) headers['X-SZ-Token'] = TOKEN
+  // the signed-in user's session token, which the backend verifies
+  if (/^Bearer ey[\w-]+\.ey[\w-]+\.[\w-]+$/.test(req.headers.authorization ?? '')) headers.Authorization = req.headers.authorization
   // the real visitor, so the backend's per-client rate limit isn't shared by everyone
-  const client = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',')[0].trim()
+  // the last entry is the one the hosting platform appended; earlier ones are whatever the caller sent
+  const client = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',').at(-1).trim()
   if (client) headers['X-Forwarded-For'] = client
 
   try {

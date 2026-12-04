@@ -218,7 +218,12 @@ export async function registrySignals(p, { fetchImpl = fetch, now = Date.now(), 
   }
   if (checkTyposquat) out.push(...(await typosquatSignals(p, fetchImpl)))
   if (p.ecosystem !== 'npm' && p.ecosystem !== 'pypi') return out
-  const info = p.ecosystem === 'npm' ? await npmInfo(p.name, fetchImpl) : await pypiInfo(p.name, fetchImpl)
+  let info
+  try {
+    info = p.ecosystem === 'npm' ? await npmInfo(p.name, fetchImpl) : await pypiInfo(p.name, fetchImpl)
+  } catch (e) {
+    throw Object.assign(new Error(e.message), { partial: out })
+  }
   if (!info) {
     out.push({ id: 'package-missing', severity: 'high', version: p.version, title: `${p.name} does not exist on ${p.ecosystem === 'npm' ? 'npm' : 'PyPI'}`, detail: 'The whole package is gone — removed for malware, or the name is wrong.' })
     return out

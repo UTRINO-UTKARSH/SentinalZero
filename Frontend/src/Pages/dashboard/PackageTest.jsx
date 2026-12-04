@@ -187,7 +187,7 @@ export default function PackageTest() {
             <Stat label="Tested" value={s.total} sub={`${s.direct} direct · ${s.indirect} indirect · ${timeAgo(ws.scan.at)}`} />
             <Stat label="Early warnings" value={earlyWarnings.filter((x) => x.status === 'early-warning').length} tone={earlyWarnings.some((x) => x.status === 'early-warning') ? 'danger' : 'default'} sub="from news (AI)" />
             <Stat label="Malware" value={s.malware} tone={s.malware ? 'danger' : 'safe'} sub="known malicious versions" />
-            <Stat label="Exploited" value={s.kev} tone={s.kev ? 'danger' : 'safe'} sub="CISA KEV: attacked now" />
+            <Stat label="Exploited" value={s.kevUnknown ? '?' : s.kev} tone={s.kevUnknown ? 'warn' : s.kev ? 'danger' : 'safe'} sub={s.kevUnknown ? 'CISA KEV unreachable' : 'CISA KEV: attacked now'} />
             <Stat label="Vulnerable" value={s.vulnerable} tone={s.vulnerable ? 'danger' : 'safe'} sub="packages with known issues" />
             <Stat label="Suspicious" value={s.suspicious} tone={s.suspicious ? 'warn' : 'safe'} sub="registry red flags, no CVE yet" />
             <Stat label="Money at risk" value={s.moneyAtRisk ? moneyRange(s.moneyAtRisk) : '—'} tone={s.moneyAtRisk?.high ? 'danger' : 'default'} sub={s.moneyAtRisk ? 'estimate from your profile' : 'set your app profile'} />

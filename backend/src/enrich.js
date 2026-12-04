@@ -100,11 +100,12 @@ export function kevCatalog(fetchImpl = fetch) {
   return promise
 }
 
+// -> the matches, or null when the catalog couldn't be loaded ("unknown" is not "none")
 export async function kev(cves, fetchImpl = fetch) {
   try {
     const cat = await kevCatalog(fetchImpl)
     return Object.fromEntries(cves.filter((c) => cat.has(c)).map((c) => [c, cat.get(c)]))
   } catch {
-    return {}
+    return null
   }
 }

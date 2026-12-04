@@ -614,7 +614,7 @@ GitHub (main) ──push──► Render  (backend: node src/server.js)
 | `SCRAPINGDOG_MAX_X_ENRICH` | X posts enriched per search (default 2). |
 | `SCRAPINGDOG_ACCOUNT_REFRESH_MINUTES` | Credit refresh interval (default 30). |
 | `GROQ_API_KEY` | Groq key for AI features. |
-| `SZ_API_TOKEN` | Shared secret between proxy/CLI and backend. |
+| `SZ_API_TOKEN` | Shared secret between the website proxy and the backend. It does not log anyone in; the CLI uses `sentinalzero login`. |
 | `ALERT_WEBHOOK_URL` | Discord/Slack webhook for alerts (optional). |
 | `WATCH_INTERVAL_MINUTES` | Background watch interval (default 60). |
 

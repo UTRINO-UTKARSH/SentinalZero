@@ -13,19 +13,33 @@ export class AlertLog {
     const all = store.lines(FILE)
     this.last = all.at(-1)?.hash ?? GENESIS
     this.seen = new Set(all.map((a) => a.record?.fingerprint).filter(Boolean))
+    this.reports = all.map((a) => a.record).filter((r) => r?.refs)
   }
 
   // record: { kind, severity, package, version, ecosystem, title, detail, sources?, source }
   // -> the stored entry, or null if this exact finding was already recorded
   add(record) {
     const fingerprint = record.fingerprint ?? `${record.kind}|${record.ecosystem}:${record.package}@${record.version ?? ''}|${record.id ?? record.title}`
-    if (this.seen.has(fingerprint)) return null
     const rec = { at: new Date().toISOString(), ...record, fingerprint }
+    if (record.refs ? this.#sameReport(rec) : this.seen.has(fingerprint)) return null
     const entry = { record: rec, prev: this.last, hash: hashOf(this.last, rec) }
     this.store.append(FILE, entry)
     this.last = entry.hash
     this.seen.add(fingerprint)
+    if (rec.refs) this.reports.push(rec)
     return entry
+  }
+
+  // News has no stable name for an incident. It is the same one if the status matches and either
+  // the advisory ids / versions match, or (when the report has neither) it cites a page already
+  // recorded or follows a similar report within a week.
+  #sameReport(rec) {
+    return this.reports.some((old) => {
+      if (old.kind !== rec.kind || old.ecosystem !== rec.ecosystem || old.package !== rec.package || old.version !== rec.version) return false
+      if (rec.refs.some((u) => old.refs.includes(u))) return true
+      if (rec.incident || old.incident) return rec.incident === old.incident
+      return old.types === rec.types && Math.abs(Date.parse(rec.at) - Date.parse(old.at)) < 7 * 86400_000
+    })
   }
 
   list({ limit = 200 } = {}) {
@@ -99,6 +113,9 @@ export function alertsFromSuspects(suspects, source = 'news') {
       title: s.summary || `${s.name} reported in the news`,
       detail: `${s.sources.length} source(s)${s.corroboration?.length ? ` · ${s.corroboration.join(', ')}` : ''}`,
       url: s.sources[0]?.url ?? null,
+      refs: s.sources.map((x) => x.url).filter(Boolean),
+      incident: [...new Set([...(s.namedIds ?? []), ...(s.osvIds ?? [])])].sort().join(',') || [...(s.versions ?? [])].sort().join(','),
+      types: [...(s.types ?? [])].sort().join(','),
       source,
     }))
 }

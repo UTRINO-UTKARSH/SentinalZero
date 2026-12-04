@@ -2,18 +2,23 @@
 // When someone is signed in with Clerk, their session token is attached so the backend knows who it is
 // (used for their CLI fix reports and for approving `sentinalzero login`).
 
-let authFor = null // async () => ({ token, email }) | null — set by <AuthBridge /> once Clerk is ready
+let authFor = null // async () => token | null — set by <AuthBridge /> once Clerk is ready
+let markReady
+const ready = new Promise((resolve) => (markReady = resolve))
+const READY_WAIT_MS = 5000 // don't hold public calls forever if Clerk never loads
 export function setAuthSource(fn) {
   authFor = fn
+  markReady()
 }
 
 async function call(path, init = {}) {
   let res
   try {
-    const who = authFor ? await authFor().catch(() => null) : null
+    // the home page's advisories are public: don't make visitors wait for sign-in to load
+    if (!path.startsWith('/api/advisories')) await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, READY_WAIT_MS))])
+    const token = authFor ? await authFor().catch(() => null) : null
     const headers = { ...(init.headers ?? {}) }
-    if (who?.token) headers.Authorization = `Bearer ${who.token}`
-    if (who?.email) headers['X-SZ-Email'] = who.email
+    if (token) headers.Authorization = `Bearer ${token}`
     res = await fetch(path, { ...init, headers })
   } catch {
     throw new Error('SentinalZero backend is unreachable')

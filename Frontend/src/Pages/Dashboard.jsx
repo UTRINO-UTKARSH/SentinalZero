@@ -41,8 +41,9 @@ function Shell() {
 
   return (
     <div className="min-h-screen bg-[#08080a] text-zinc-200">
-      {/* faint red glow, matching the landing page */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,rgba(225,29,46,0.10),transparent_65%)]" />
+      {/* red glows and a faint dot grid */}
+      <div className="sz-backdrop" />
+      <div aria-hidden className="sz-progress" />
 
       {/* mobile top bar */}
       <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-white/[0.07] bg-[#08080a]/90 px-4 py-3 backdrop-blur lg:hidden">
@@ -61,14 +62,14 @@ function Shell() {
       {open &&<div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={() => setOpen(false)} />}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col border-r border-white/[0.07] bg-[#0b0b0d] transition-transform lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-72 flex-col overflow-y-auto border-r border-white/[0.07] bg-gradient-to-b from-[#140b0e] via-[#0b0b0d] to-[#0b0b0d] transition-transform lg:inset-y-3 lg:left-3 lg:translate-x-0 lg:rounded-[2rem] lg:border lg:shadow-2xl lg:shadow-black/60 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <Sidebar />
       </aside>
 
-      <main className="relative lg:pl-72">
+      <main className="relative lg:pl-[19.5rem]">
         <div className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
           <Outlet />
         </div>
@@ -93,7 +94,7 @@ function SidebarSearch() {
         navigate(`/dashboard/news?q=${encodeURIComponent(q.trim())}`)
         setQ('')
       }}
-      className="mx-4 mb-4 flex items-center gap-2 rounded-xl border border-white/10 bg-black/40 px-3 py-2 focus-within:border-red-500/50"
+      className="mx-4 mb-4 flex items-center gap-2 rounded-full border border-white/10 bg-black/40 px-4 py-2 focus-within:border-red-500/50"
     >
       <Icon name="search" className="h-4 w-4 shrink-0 text-zinc-500" />
       <input
@@ -170,7 +171,7 @@ function Sidebar() {
       <SidebarSearch />
 
       {/* workspace card */}
-      <div className="mx-4 rounded-xl border border-white/[0.07] bg-white/[0.03] p-3">
+      <div className="mx-4 rounded-2xl border border-red-500/20 bg-gradient-to-br from-red-600/15 to-transparent p-4">
         <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">Workspace</div>
         <div className="mt-1 truncate font-semibold text-white">{ws.appName}</div>
         <div className="mt-0.5 flex items-center justify-between text-xs text-zinc-500">
@@ -182,7 +183,7 @@ function Sidebar() {
         <ForgetButton />
       </div>
 
-      <nav className="mt-5 flex-1 space-y-6 overflow-y-auto px-3">
+      <nav className="mt-5 flex-1 space-y-6 px-3">
         {NAV.map((group) => (
           <div key={group.section}>
             <div className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">{group.section}</div>
@@ -192,8 +193,8 @@ function Sidebar() {
                   <NavLink
                     to={item.to}
                     className={({ isActive }) =>
-                      `group flex items-start gap-3 rounded-xl px-3 py-2.5 transition ${
-                        isActive ? 'bg-red-600/10 text-white ring-1 ring-red-500/30' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+                      `group flex items-start gap-3 rounded-2xl px-3 py-2.5 transition ${
+                        isActive ? 'bg-gradient-to-r from-red-600/30 to-red-600/5 text-white shadow-lg shadow-red-900/30 ring-1 ring-red-500/40' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
                       }`
                     }
                   >

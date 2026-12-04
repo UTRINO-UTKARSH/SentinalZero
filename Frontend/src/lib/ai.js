@@ -8,7 +8,10 @@ let statusPromise = null
 
 // { configured, model, error } — fetched once per page load
 export function getAiStatus() {
-  statusPromise ??= apiGet('/api/ai/status').catch(() => ({ configured: false }))
+  statusPromise ??= apiGet('/api/ai/status').catch(() => {
+    statusPromise = null // ask again next time instead of leaving AI off for the whole visit
+    return { configured: false }
+  })
   return statusPromise
 }
 

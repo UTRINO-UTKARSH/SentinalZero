@@ -111,7 +111,7 @@ export default function AuthLayout({ mode = 'sign-in', children }) {
           <div className="mb-8 flex justify-center lg:hidden">
             <Logo />
           </div>
-          <div className="rounded-2xl border border-white/[0.08] bg-[#0e0e12]/90 p-5 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur sm:p-7">
+          <div className="rounded-[2rem] border border-white/[0.08] bg-[#0e0e12]/90 p-5 shadow-[0_30px_80px_rgba(0,0,0,0.6)] backdrop-blur sm:p-7">
             <div className="mb-2 flex rounded-lg bg-white/[0.04] p-1 text-sm">
               <Link to="/sign-in" className={`flex-1 rounded-md py-1.5 text-center font-medium transition ${mode === 'sign-in' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:text-white'}`}>
                 Log in

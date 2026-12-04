@@ -117,7 +117,7 @@ function Overview({ onOpen }) {
         <Stat label="Risk score" value={`${report.riskScore}/100`} tone={report.riskScore >= 60 ? 'danger' : report.riskScore >= 30 ? 'warn' : 'safe'} sub={`${riskLabel(report.riskScore)} · highest package priority`} />
         <Stat label="Vulnerable packages" value={`${report.affected.length}/${report.results.length}`} tone={report.affected.length ? 'danger' : 'safe'} sub={`${report.exposure.indirect} indirect · ${report.exposure.dev} dev`} />
         <Stat label="Issues" value={report.issues.length} tone={sev.critical ? 'danger' : sev.high ? 'warn' : 'default'} sub={`${sev.critical} critical · ${sev.high} high`} />
-        <Stat label="Exploited now" value={report.exploited} tone={report.exploited ? 'danger' : 'safe'} sub="malware + CISA KEV" />
+        <Stat label="Exploited now" value={scan.summary?.kevUnknown ? (report.exploited ? `≥ ${report.exploited}` : '?') : report.exploited} tone={report.exploited ? 'danger' : scan.summary?.kevUnknown ? 'warn' : 'safe'} sub={scan.summary?.kevUnknown ? 'CISA KEV unreachable' : 'malware + CISA KEV'} />
         <Stat label="Fixable by upgrade" value={`${report.fixCoverage}%`} tone={report.fixCoverage >= 90 ? 'safe' : 'warn'} sub={`${report.fix.none} package(s) with no fix yet`} />
         <Stat
           label="Money at risk"
@@ -340,7 +340,7 @@ function AiAnalysis({ report, ai, setAi, scanAt }) {
   }
 
   return (
-    <section className="rounded-2xl border border-white/[0.07] bg-gradient-to-br from-red-950/30 to-zinc-900/50">
+    <section className="sz-panel bg-gradient-to-br from-red-950/40 to-zinc-900/50">
       <header className="flex flex-wrap items-center gap-3 border-b border-white/[0.07] px-5 py-3.5">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">
           <span className="mr-1.5 text-red-400">✦</span>AI analysis
@@ -470,7 +470,7 @@ function PackageCard({ r, open, onToggle }) {
   const mal = r.vulns.some((v) => v.malicious)
   const counts = a?.counts ?? {}
   return (
-    <li className={`rounded-2xl border transition ${open ? 'border-white/15 bg-zinc-900/80' : 'border-white/[0.07] bg-zinc-900/40 hover:border-white/15'}`}>
+    <li className={`sz-panel sz-reveal border transition ${open ? 'border-white/15 bg-zinc-900/80' : 'border-white/[0.07] bg-zinc-900/40 hover:border-white/15'}`}>
       <button onClick={onToggle} className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 p-4 text-left">
         <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl font-mono text-sm font-bold ${r.priority >= 70 ? 'bg-red-600/20 text-red-300' : r.priority >= 40 ? 'bg-amber-400/10 text-amber-200' : 'bg-white/5 text-zinc-400'}`} title="Priority 0–100">
           {r.priority}
@@ -903,7 +903,7 @@ function EarlyWarnings() {
       )}
       <EarlyWarningsPanel alerts={ws.alerts} ai={ai} onScan={scan} scanning={scanning} showOther title="Early warnings for your packages" />
       {watch.length > 0 && (
-        <section className="rounded-2xl border border-white/[0.07] bg-zinc-900/40 p-5">
+        <section className="sz-panel p-5">
           <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">Other packages under attack (not in your stack)</h2>
           <ul className="space-y-2">
             {watch.map((s) => (
@@ -1008,7 +1008,7 @@ function Official() {
           {state.items.map((a) => {
             const hits = a.packages.filter((p) => mine.has(p.name))
             return (
-              <li key={a.id} className={`rounded-2xl border p-4 ${hits.length ? 'border-red-500/30 bg-red-500/[0.04]' : 'border-white/[0.07] bg-zinc-900/40'}`}>
+              <li key={a.id} className={`sz-panel sz-lift sz-reveal border p-4 ${hits.length ? 'border-red-500/30 bg-red-500/[0.04]' : 'border-white/[0.07] bg-zinc-900/40'}`}>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                   <SeverityBadge level={a.severity} />
                   {a.malware && <Tag tone="red">☠ Malware</Tag>}
@@ -1096,7 +1096,7 @@ function History() {
       ) : (
         <ul className="space-y-2">
           {alerts.map(({ record: a, hash }) => (
-            <li key={hash} className="rounded-2xl border border-white/[0.07] bg-zinc-900/40 p-4">
+            <li key={hash} className="sz-panel p-4">
               <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                 <SeverityBadge level={a.severity} />
                 <Tag tone={a.kind === 'malware' || a.kind === 'exploited' || a.kind === 'early-warning' ? 'red' : 'default'}>{KIND[a.kind] ?? a.kind}</Tag>
@@ -1195,7 +1195,7 @@ function FixReports() {
         ))}
         <CliHelp compact />
       </div>
-      <div className="min-w-0 rounded-2xl border border-white/[0.07] bg-zinc-900/40 p-5">
+      <div className="min-w-0 sz-panel p-5">
         {!sel.id ? (
           <p className="text-sm text-zinc-500">Pick a report to see exactly what the CLI changed, why, and what is left to review.</p>
         ) : sel.error ? (
@@ -1226,7 +1226,7 @@ function CliHelp({ compact = false }) {
     ['Apply them, approving each change, and send the report here', 'sentinalzero fix ./my-app --upload'],
   ]
   return (
-    <div className={`rounded-2xl border border-white/[0.07] bg-zinc-900/40 ${compact ? 'p-3' : 'p-5'}`}>
+    <div className={`sz-panel ${compact ? 'p-3' : 'p-5'}`}>
       {!compact && (
         <>
           <div className="font-semibold text-white">No code-fix reports yet</div>

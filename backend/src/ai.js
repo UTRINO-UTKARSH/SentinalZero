@@ -7,6 +7,7 @@ import { estimateTokens } from './groq.js'
 import { HttpError } from './scrapingdog.js'
 import { checkRegistry, mapLimit, osvIds, PKG_NAME, VERSION } from './verify.js'
 import { registrySignals } from './registry.js'
+import { advisoryIds, cleanSpec, covers, matchingAdvisories, specFromText } from './threatmatch.js'
 
 // registry facts strong enough to back up a single news report
 const HARD_SIGNALS = new Set(['version-removed', 'install-script-added', 'new-publisher', 'provenance-dropped', 'deprecated-security', 'yanked'])
@@ -25,6 +26,7 @@ const THREAT_TYPES = new Set(['compromised_release', 'malicious_package', 'vulne
 const clamp01 = (x) => (Number.isFinite(Number(x)) ? Math.max(0, Math.min(1, Number(x))) : 0)
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 // exact versions only: "18" (a major version) means "unknown", not version 18
+// (used by the package parser; news reports keep ranges, see threatmatch.js)
 const cleanVersion = (v) => {
   const s = str(String(v ?? ''), 40).replace(/^[\^~>=<v\s]+/, '')
   return VERSION.test(s) && s.includes('.') ? s : null
@@ -54,7 +56,7 @@ const FILTER_SYSTEM = `Security-news filter for open-source packages. ${UNTRUSTE
 Input: JSON array of {id,title,snippet}. For each item return:
 is_threat: true only if it reports a concrete security problem in a NAMED npm/PyPI package (malicious/compromised release, hijacked maintainer, vulnerability, exploit, typosquat); tutorials, opinion, launches and generic news are false.
 type: compromised_release|malicious_package|vulnerability|exploit|typosquat|other|none
-packages: [{name,ecosystem:"npm"|"pypi"|"other",versions:[only versions stated in the text]}], never guessed.
+packages: [{name,ecosystem:"npm"|"pypi"|"other",versions:[affected versions stated in the text, keeping < <= > >=]}], never guessed.
 summary: max 20 words, from the text only.
 confidence: 0-1.
 Output: {"results":[{"id","is_threat","type","packages","summary","confidence"}]}, one per input id.`
@@ -67,7 +69,7 @@ function validateFilterResult(r, ids) {
       const name = cleanName(p?.name)
       const ecosystem = cleanEco(p?.ecosystem)
       if (!name || !ecosystem) return null // "other" ecosystems can't be verified -> dropped
-      const versions = [...new Set((Array.isArray(p.versions) ? p.versions : []).map(cleanVersion).filter(Boolean))].slice(0, 10)
+      const versions = [...new Set((Array.isArray(p.versions) ? p.versions : []).map(cleanSpec).filter(Boolean))].slice(0, 10)
       return { name: ecosystem === 'pypi' ? name.toLowerCase() : name, ecosystem, versions }
     })
     .filter(Boolean)
@@ -151,10 +153,12 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
     if (!r.is_threat || r.confidence < 0.5) continue
     for (const p of r.packages) {
       const k = `${p.ecosystem}:${p.name.toLowerCase()}`
-      const g = groups.get(k) ?? { name: p.name, ecosystem: p.ecosystem, versions: new Set(), types: new Set(), sources: [], confidence: 0, summary: '' }
-      p.versions.forEach((v) => g.versions.add(v))
-      g.types.add(r.type)
+      const g = groups.get(k) ?? { name: p.name, ecosystem: p.ecosystem, versions: new Set(), types: new Set(), named: new Set(), sources: [], confidence: 0, summary: '' }
       const it = byId.get(r.id)
+      const text = it ? `${it.title ?? ''} ${it.snippet ?? ''} ${it.url ?? ''}` : ''
+      p.versions.forEach((v) => g.versions.add(specFromText(v, text)))
+      advisoryIds(text).forEach((id) => g.named.add(id))
+      g.types.add(r.type)
       if (it && !g.sources.some((s) => s.url === it.url)) g.sources.push({ title: str(it.title, 200), url: it.url, source: it.source })
       if (r.confidence > g.confidence) {
         g.confidence = r.confidence
@@ -181,6 +185,7 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
       ecosystem: g.ecosystem,
       versions,
       types: [...g.types],
+      namedIds: [...g.named],
       summary: g.summary,
       confidence: Math.min(1, g.confidence + Math.min(0.1, (g.sources.length - 1) * 0.05)), // corroboration
       sources: g.sources.slice(0, 5),
@@ -190,7 +195,7 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
     }
     if (!mine) return { ...base, status: 'watch' }
     if (!mine.version) return { ...base, status: 'unknown-version' } // can't tell without your version: run the package test
-    if (versions.length && !versions.includes(mine.version)) return { ...base, status: 'other-version' }
+    if (covers(versions, mine.version) === false) return { ...base, status: 'other-version' }
     return { ...base, status: 'pending' } // OSV decides below
   })
 
@@ -199,10 +204,20 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
   const pending = list.filter((s) => s.status === 'pending')
   try {
     const ids = await osvIds(pending.map((s) => ({ name: s.name, version: s.yourVersion, ecosystem: s.ecosystem })), fetchImpl)
-    pending.forEach((s, i) => {
-      s.osvIds = ids[i].slice(0, 5)
-      // in OSV already -> confirmed; not there yet -> early warning (the whole point of SentinalZero)
-      s.status = ids[i].length ? 'confirmed' : 'early-warning'
+    const aliasesOf = async (id) => {
+      try {
+        const res = await fetchImpl(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(10_000) })
+        return res.ok ? ((await res.json()).aliases ?? []) : []
+      } catch {
+        return []
+      }
+    }
+    await mapLimit(pending.map((s, i) => [s, ids[i]]), 4, async ([s, all]) => {
+      // confirmed only if OSV lists THIS problem: older, unrelated advisories don't confirm a new report
+      const matched = await matchingAdvisories({ osv: all.slice(0, 30), named: s.namedIds, types: s.types }, aliasesOf)
+      s.osvIds = matched.slice(0, 5)
+      s.otherAdvisories = all.length - matched.length
+      s.status = matched.length ? 'confirmed' : 'early-warning'
     })
   } catch {
     pending.forEach((s) => (s.status = 'early-warning'))

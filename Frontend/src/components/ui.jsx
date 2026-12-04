@@ -2,10 +2,13 @@
 
 export function Card({ title, right, children, className = '', pad = true }) {
   return (
-    <section className={`rounded-2xl border border-white/[0.07] bg-zinc-900/50 ${className}`}>
+    <section className={`sz-panel sz-reveal ${className}`}>
       {title && (
         <header className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-3.5">
-          <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">{title}</h2>
+          <h2 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-300">
+            <span className="h-3 w-1 rounded-full bg-gradient-to-b from-red-400 to-red-700" />
+            {title}
+          </h2>
           {right}
         </header>
       )}
@@ -16,25 +19,31 @@ export function Card({ title, right, children, className = '', pad = true }) {
 
 export function PageHeader({ title, subtitle, actions }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-white">{title}</h1>
+    <div className="sz-panel sz-enter relative mb-6 flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-[2rem] px-6 py-6 sm:px-8">
+      {/* decorative arcs */}
+      <svg aria-hidden className="pointer-events-none absolute -right-10 -top-16 h-56 w-56 text-red-500" viewBox="0 0 200 200" fill="none" stroke="currentColor">
+        <circle cx="100" cy="100" r="46" strokeOpacity="0.28" />
+        <circle cx="100" cy="100" r="68" strokeOpacity="0.17" />
+        <circle cx="100" cy="100" r="92" strokeOpacity="0.09" />
+      </svg>
+      <div className="relative">
+        <h1 className="bg-gradient-to-r from-white via-white to-red-300 bg-clip-text text-3xl font-bold tracking-tight text-transparent">{title}</h1>
         {subtitle && <p className="mt-1 max-w-2xl text-sm text-zinc-400">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="relative flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
 
 export function Button({ variant = 'primary', className = '', ...props }) {
   const styles = {
-    primary: 'bg-red-600 text-white hover:bg-red-500 shadow-lg shadow-red-600/20',
+    primary: 'bg-gradient-to-br from-red-500 to-red-700 text-white shadow-lg shadow-red-600/25 hover:from-red-400 hover:to-red-600',
     ghost: 'border border-white/10 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.07]',
     subtle: 'text-zinc-400 hover:text-white',
   }
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]} ${className}`}
+      className={`sz-press inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]} ${className}`}
       {...props}
     />
   )
@@ -42,8 +51,10 @@ export function Button({ variant = 'primary', className = '', ...props }) {
 
 export function Stat({ label, value, sub, tone = 'default' }) {
   const color = { default: 'text-white', danger: 'text-red-400', safe: 'text-emerald-400', warn: 'text-amber-300' }[tone]
+  const glow = { default: 'bg-white/10', danger: 'bg-red-500/30', safe: 'bg-emerald-500/25', warn: 'bg-amber-400/25' }[tone]
   return (
-    <div className="rounded-2xl border border-white/[0.07] bg-zinc-900/50 p-4">
+    <div className="sz-panel sz-lift sz-reveal relative overflow-hidden p-4">
+      <span aria-hidden className={`pointer-events-none absolute -right-6 -top-8 h-20 w-20 rounded-full blur-2xl ${glow}`} />
       <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-500">{label}</div>
       <div className={`mt-1.5 text-2xl font-bold ${color}`}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-zinc-500">{sub}</div>}
@@ -61,7 +72,7 @@ const SEVERITY = {
 
 export function SeverityBadge({ level = 'unknown' }) {
   return (
-    <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${SEVERITY[level] ?? SEVERITY.unknown}`}>
+    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ${SEVERITY[level] ?? SEVERITY.unknown}`}>
       {level === 'unknown' ? 'not rated' : level}
     </span>
   )
@@ -89,7 +100,7 @@ export function Tag({ children, tone = 'default' }) {
     green: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
     amber: 'border-amber-400/30 bg-amber-400/10 text-amber-200',
   }
-  return <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${styles[tone]}`}>{children}</span>
+  return <span className={`rounded-full border px-2 py-0.5 text-[11px] ${styles[tone]}`}>{children}</span>
 }
 
 export function Spinner({ className = 'h-4 w-4' }) {
@@ -98,8 +109,8 @@ export function Spinner({ className = 'h-4 w-4' }) {
 
 export function Empty({ icon = '◎', title, children }) {
   return (
-    <div className="grid place-items-center rounded-2xl border border-dashed border-white/10 px-6 py-14 text-center">
-      <div className="text-3xl text-zinc-600">{icon}</div>
+    <div className="grid place-items-center rounded-[2rem] border border-dashed border-white/15 bg-gradient-to-b from-red-500/[0.05] to-transparent px-6 py-14 text-center">
+      <div className="grid h-16 w-16 place-items-center rounded-full border border-red-500/20 bg-red-500/10 text-3xl text-red-300">{icon}</div>
       <div className="mt-3 font-semibold text-zinc-200">{title}</div>
       {children && <div className="mt-1 max-w-md text-sm text-zinc-500">{children}</div>}
     </div>

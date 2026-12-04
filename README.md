@@ -265,7 +265,7 @@ npm run dev               # http://localhost:5173 — /api is proxied to the bac
 npm test                  # frontend unit tests (vitest)
 ```
  
-Optional in `backend/.env`: `ALERT_WEBHOOK_URL` (Discord/Slack alerts from the background watcher), `GITHUB_TOKEN` (more advisory requests), `SZ_API_TOKEN` (required before exposing the API beyond your machine; put the same value in `Frontend/.env.local`). Keep keys **out of cloud-synced folders** like OneDrive, or set them as user environment variables instead of `.env`.
+Optional in `backend/.env`: `ALERT_WEBHOOK_URL` (Discord/Slack alerts from the background watcher), `GITHUB_TOKEN` (more advisory requests), `SZ_API_TOKEN` (required before exposing the API beyond your machine; put the same value in `Frontend/.env.local`). The dashboard also needs `CLERK_PUBLISHABLE_KEY` here: every data and AI route requires a signed-in account. Set `SZ_ADMIN_USER_IDS` to your own account id to receive webhook/email alerts and scheduled news scans. Keep keys **out of cloud-synced folders** like OneDrive, or set them as user environment variables instead of `.env`.
 
 If the backend isn't running or has no key, the News page still works with Hacker News and GitHub Advisories. The Scrapingdog results (GitHub, X, Reddit, news, blogs) are simply missing until the backend runs with a key; there is no dummy data.
  

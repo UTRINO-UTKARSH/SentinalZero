@@ -1,4 +1,6 @@
 // The Markdown report of a `sentinalzero fix` run: what changed, why, and what is left for a human.
+import { redactDiff } from './redact.js'
+
 const fence = (lang, body) => ['```' + lang, body, '```'].join('\n')
 
 export function fixReport(run) {
@@ -36,7 +38,7 @@ export function fixReport(run) {
   if (run.depChanges.length) {
     L.push('', '## Dependency changes', '')
     for (const c of run.depChanges) {
-      L.push(`### \`${c.file}\`${c.applied === false ? ' (not applied)' : ''}`, '', c.description, '', fence('diff', c.diff), '')
+      L.push(`### \`${c.file}\`${c.applied === false ? ' (not applied)' : ''}`, '', c.description, '', fence('diff', redactDiff(c.diff)), '')
     }
   }
 
@@ -45,7 +47,7 @@ export function fixReport(run) {
     for (const c of run.codeChanges) {
       L.push(`### \`${c.file}\`${c.applied === false ? ' (not applied)' : ''}`, '')
       for (const e of c.edits) L.push(`- Lines ${e.start}–${e.end} · **${e.pkg}** (${e.ids.join(', ')}): ${e.why || 'targeted fix'}`)
-      L.push('', fence('diff', c.diff), '')
+      L.push('', fence('diff', redactDiff(c.diff)), '')
     }
   }
 

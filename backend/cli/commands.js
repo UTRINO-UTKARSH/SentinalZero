@@ -35,7 +35,7 @@ export function makeChain() {
   })
   const backend = new RemoteChain({
     url: process.env.SZ_BACKEND_URL,
-    token: process.env.SZ_USER_TOKEN || process.env.SZ_API_TOKEN,
+    token: process.env.SZ_USER_TOKEN,
     onWake: () => say(dim('  (waking up the SentinalZero backend — the first request can take up to a minute…)')),
   })
   return new FallbackChain(own, backend, {
@@ -49,7 +49,7 @@ export function makeChain() {
 
 // One line describing where AI comes from, for banners and `config`
 export function aiMode() {
-  const backend = process.env.SZ_BACKEND_URL && (process.env.SZ_USER_TOKEN || process.env.SZ_API_TOKEN)
+  const backend = process.env.SZ_BACKEND_URL && process.env.SZ_USER_TOKEN
   if (process.env.GROQ_API_KEY) return `your Groq key (openai/gpt-oss-120b + fallbacks)${backend ? ', your SentinalZero account as backup' : ''}`
   if (backend) return `the SentinalZero backend (${process.env.SZ_BACKEND_URL.replace(/^https?:\/\//, '')})`
   return null
@@ -70,7 +70,9 @@ export async function scanProject(root, { quiet = false } = {}) {
   const all = []
   for (const m of found.manifests) {
     try {
-      for (const p of parseManifest(m, readFile(m)).packages) {
+      const parsed = parseManifest(m, readFile(m))
+      for (const w of parsed.warnings) say(yellow(`  ${m}: ${w}`))
+      for (const p of parsed.packages) {
         const k = `${p.ecosystem}:${p.name}@${p.version ?? p.range ?? ''}`
         if (!sourcesOf.has(k)) {
           sourcesOf.set(k, [])
@@ -85,6 +87,7 @@ export async function scanProject(root, { quiet = false } = {}) {
   say(dim(`Testing ${all.length} packages against OSV, npm/PyPI, EPSS and CISA KEV…`))
   const scan = await runScan(all, { onProgress: (m) => tty && process.stdout.write(dim(`  ${m}`.padEnd(70)) + '\r') })
   if (tty) process.stdout.write('\x1b[2K')
+  for (const w of scan.warnings) say(yellow(`! ${w}`))
   const vulnerable = scan.results.filter((r) => r.vulns.length)
   const vulnsAll = vulnerable.flatMap((r) => r.vulns)
   const summary = {

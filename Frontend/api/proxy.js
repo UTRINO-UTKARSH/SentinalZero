@@ -38,13 +38,11 @@ async function forward(request) {
   const headers = { Accept: 'application/json', 'X-SZ-Token': token }
   const type = request.headers.get('content-type')
   if (type) headers['Content-Type'] = type
-  // the signed-in user's Clerk session token (verified by the backend) and their email, for display
+  // the signed-in user's Clerk session token (verified by the backend)
   const authz = request.headers.get('authorization') ?? ''
   if (/^Bearer ey[\w-]+\.ey[\w-]+\.[\w-]+$/.test(authz)) headers.Authorization = authz
-  const email = request.headers.get('x-sz-email') ?? ''
-  if (/^[^\s@]{1,64}@[^\s@]{1,190}$/.test(email)) headers['X-SZ-Email'] = email
   // the real visitor, so the backend's per-client rate limit isn't shared by everyone
-  const client = (request.headers.get('x-forwarded-for') ?? '').split(',')[0].trim()
+  const client = (request.headers.get('x-forwarded-for') ?? '').split(',').at(-1).trim()
   if (client) headers['X-Forwarded-For'] = client
 
   let body

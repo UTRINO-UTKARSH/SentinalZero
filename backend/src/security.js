@@ -24,12 +24,18 @@ function sameToken(a, b) {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-export function createGuard({ token = '', allowedOrigins = [], trustProxy = false, limits = {}, now = () => Date.now() } = {}) {
+export function createGuard({ token = '', allowedOrigins = [], trustProxy = false, proxyHops = 1, limits = {}, now = () => Date.now() } = {}) {
   const origins = new Set(allowedOrigins.map((o) => o.trim().replace(/\/$/, '')).filter(Boolean))
   const LIMITS = { default: { perMinute: 120 }, expensive: { perMinute: 20 }, ...limits }
   const buckets = new Map() // `${bucket}|${client}` -> { tokens, at }
 
-  const clientOf = (req) => (trustProxy && req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : req.socket?.remoteAddress ?? 'unknown')
+  // X-Forwarded-For is whatever the caller sent, plus what each proxy appended. Only our own website proxy
+  // (it holds the site token) may name the visitor in the first entry; for anyone else, count from the end.
+  const clientOf = (req, viaSite) => {
+    const chain = trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean) : []
+    if (!chain.length) return req.socket?.remoteAddress ?? 'unknown'
+    return viaSite ? chain[0] : chain[Math.max(0, chain.length - proxyHops)]
+  }
 
   function take(bucket, client) {
     const { perMinute } = LIMITS[bucket]
@@ -60,7 +66,7 @@ export function createGuard({ token = '', allowedOrigins = [], trustProxy = fals
     const given = req.headers['x-sz-token'] ?? (bearer && !bearer.startsWith('szu_') ? bearer : '')
     const site = !token || (Boolean(given) && sameToken(given, token))
     if (access === 'site' && pathname !== '/api/health' && !site) throw new HttpError(401, 'Missing or wrong API token')
-    const client = clientOf(req)
+    const client = clientOf(req, Boolean(token) && site)
     for (const bucket of expensive ? ['default', 'expensive'] : ['default']) {
       const wait = take(bucket, client)
       if (wait) throw Object.assign(new HttpError(429, `Too many requests — try again in ${wait}s`), { retryAfter: wait })

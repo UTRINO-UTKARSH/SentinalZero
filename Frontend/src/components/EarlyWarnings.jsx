@@ -15,7 +15,7 @@ const TYPE = {
 const STATUS = {
   'early-warning': {
     label: '⚠ Early warning',
-    note: 'Reported in the community, not in official databases yet',
+    note: 'Reported in the community; no matching advisory in official databases yet',
     cls: 'border-red-500/40 bg-red-500/[0.07]',
     tag: 'red',
   },
@@ -40,7 +40,7 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
   const aiOff = ai && !ai.configured
 
   return (
-    <section className="rounded-2xl border border-white/[0.07] bg-zinc-900/50">
+    <section className="sz-panel">
       <header className="flex flex-wrap items-center gap-3 border-b border-white/[0.07] px-5 py-3.5">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-400">
           <span className="mr-1.5 text-red-400">✦</span>
@@ -85,7 +85,7 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
             {suspects.map((s) => {
               const st = STATUS[s.status] ?? STATUS['other-version']
               return (
-                <li key={`${s.ecosystem}:${s.name}`} className={`rounded-xl border p-4 ${st.cls}`}>
+                <li key={`${s.ecosystem}:${s.name}`} className={`rounded-2xl border p-4 ${st.cls}`}>
                   <div className="flex flex-wrap items-center gap-2">
                     <Tag tone={st.tag}>{st.label}</Tag>
                     <span className="font-mono text-sm font-semibold text-white">
@@ -104,6 +104,7 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
                     {st.note}
                     {s.versions.length > 0 && <> · reported versions: {s.versions.join(', ')}</>}
                     {s.osvIds?.length > 0 && <> · {s.osvIds.join(', ')}</>}
+                    {s.otherAdvisories > 0 && <> · {s.otherAdvisories} other advisories for your version (run a package test)</>}
                     {s.latest && <> · latest release {s.latest}</>}
                   </p>
                   {s.corroboration?.length > 0 && <p className="mt-1 text-xs text-red-200/80">Backed by: {s.corroboration.join(' · ')}</p>}

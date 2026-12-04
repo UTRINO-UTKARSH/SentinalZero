@@ -268,11 +268,13 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
   }
   const ids = [...new Set(idLists.flat())]
   onProgress(`Loading ${ids.length} advisories…`)
+  let advisoriesFailed = 0
   const details = Object.fromEntries(
     await mapLimit(ids, 8, async (id) => {
       try {
         return [id, await osvVuln(id, fetchImpl)]
       } catch {
+        advisoriesFailed++
         return [id, { id, summary: id }]
       }
     }),
@@ -315,29 +317,36 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
 
   // 3. EPSS + KEV for every CVE we found
   const cves = [...new Set([...vulnsOf.values()].flat().flatMap((v) => [v.id, ...v.aliases]).filter((x) => /^CVE-/.test(x)))]
-  const [epssMap, kevMap] = cves.length ? await Promise.all([epss(cves, fetchImpl), kev(cves, fetchImpl)]) : [{}, {}]
+  const [epssMap, kevResult] = cves.length ? await Promise.all([epss(cves, fetchImpl), kev(cves, fetchImpl)]) : [{}, {}]
+  const kevMap = kevResult ?? {}
+  if (!kevResult) warnings.push('CISA KEV is unreachable, so it is UNKNOWN whether any of these flaws are being exploited. Test again later.')
+  if (advisoriesFailed) warnings.push(`${advisoriesFailed} advisory record(s) could not be loaded: their severity and fixed version are missing. Test again later.`)
   if (cves.length && !epssAvailable()) warnings.push('EPSS (api.first.org) is unreachable from this server, so exploit-probability scores are missing; priorities use CVSS and CISA KEV.')
 
   // 4. registry signals: direct dependencies first, then indirect, up to the limit
   const order = (p) => (p.direct === true && !p.dev ? 0 : p.direct === true ? 1 : p.direct === null ? 2 : p.dev ? 4 : 3)
   const signalTargets = resolved.filter((p) => !p.status || p.ecosystem === 'actions').sort((a, b) => order(a) - order(b)).slice(0, signalLimit)
   onProgress(`Checking registry signals for ${signalTargets.length} packages…`)
+  const signalsFailed = new Set()
   const signalMap = new Map(
     await mapLimit(signalTargets, 6, async (p) => {
       try {
         return [p, (await registrySignals(p, { fetchImpl, now, checkTyposquat: p.direct !== false })).sort(bySignalSeverity)]
-      } catch {
-        return [p, []]
+      } catch (e) {
+        // keep what was found before the failure (e.g. a typosquat match), and remember it is incomplete
+        signalsFailed.add(p)
+        return [p, (e.partial ?? []).sort(bySignalSeverity)]
       }
     }),
   )
-  const skippedSignals = resolved.length - signalTargets.length
+  if (signalsFailed.size) warnings.push(`Registry signals could not be checked for ${signalsFailed.size} package(s) (registry unreachable): hijack warnings may be missing.`)
+  const skippedSignals = resolved.filter((p) => !p.status || p.ecosystem === 'actions').length - signalTargets.length
   if (skippedSignals > 0) warnings.push(`Registry signals were checked for ${signalTargets.length} packages (direct dependencies first); ${skippedSignals} indirect ones were only checked against OSV.`)
 
   // 5. assemble + assess
   const results = resolved.map((p) => {
     const signals = signalMap.get(p) ?? []
-    const base = { ...p, signals, signalsChecked: signalMap.has(p) }
+    const base = { ...p, signals, signalsChecked: signalMap.has(p) && !signalsFailed.has(p) }
     if (p.status === 'error') return { ...base, vulns: [], priority: signals.length ? 60 : 0 }
     if (!p.version) return { ...base, status: 'error', error: p.ecosystem === 'actions' ? 'Not a version tag (checked for pinning only)' : 'No version to test', vulns: [], priority: signalPriority(signals) }
     const vulns = (vulnsOf.get(p) ?? [])
@@ -383,7 +392,8 @@ export async function runScan(input, { profile: rawProfile, fetchImpl = fetch, s
     },
   )
   results.sort((a, b) => b.priority - a.priority || Number(Boolean(b.direct)) - Number(Boolean(a.direct)) || a.name.localeCompare(b.name))
-  return { at: new Date(now).toISOString(), results, summary: summarize(results, profile), warnings, profile }
+  const summary = { ...summarize(results, profile), kevUnknown: !kevResult }
+  return { at: new Date(now).toISOString(), results, summary, warnings, profile }
 }
 
 function signalPriority(signals) {

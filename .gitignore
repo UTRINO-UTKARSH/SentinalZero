@@ -4,3 +4,7 @@ node_modules
 .env
 .env.*
 !.env.example
+
+# Keep only the root README tracked; ignore all other Markdown files
+*.md
+!README.md
