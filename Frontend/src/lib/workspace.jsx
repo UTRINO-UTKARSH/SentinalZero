@@ -48,6 +48,14 @@ export function WorkspaceProvider({ children }) {
           return { ...w, packages, scan: results.length ? { ...w.scan, results } : null }
         }),
       setScan: (scan) => setWs((w) => ({ ...w, scan })),
+      // keep a finished review's verdict on its suspect, so every screen shows it
+      setInvestigation: (result) =>
+        setWs((w) => {
+          const old = w.alerts?.suspects.find((s) => s.investigation?.id === result.id)?.investigation
+          if (!old || (old.state === result.state && old.status === result.status)) return w
+          const suspects = w.alerts.suspects.map((s) => (s.investigation?.id === result.id ? { ...s, investigation: result } : s))
+          return { ...w, alerts: { ...w.alerts, suspects } }
+        }),
       setProfile: (profile) => setWs((w) => ({ ...w, profile: { ...w.profile, ...profile } })),
       // alerts: { scannedAt, suspects: [...], model } from the AI news filter
       setAlerts: (alerts) => setWs((w) => ({ ...w, alerts })),

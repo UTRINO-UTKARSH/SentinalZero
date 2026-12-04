@@ -26,7 +26,7 @@ const SOURCE_STYLE = {
 const TAG_TONE = { 'Supply chain': 'red', Attack: 'red', Exploit: 'red', Vulnerability: 'amber', Release: 'green' }
 
 export default function News() {
-  const { packages: allPackages, alerts, setAlerts, appName } = useWorkspace()
+  const { packages: allPackages, alerts, setAlerts, appName, profile } = useWorkspace()
   // news is matched against your direct npm / PyPI dependencies (a lockfile can list thousands of indirect ones)
   const packages = useMemo(() => allPackages.filter((p) => p.direct !== false && (p.ecosystem === 'npm' || p.ecosystem === 'pypi')).slice(0, 300), [allPackages])
   const ai = useAiStatus()
@@ -100,7 +100,7 @@ export default function News() {
     if (!ai?.configured || loadingFast || loadingCommunity) return
     let alive = true
     const items = [...preRanked.confident, ...preRanked.low].filter((i) => !i.official && i.live && i.confidence >= 0.3).slice(0, 15)
-    aiFilter(items, packages, appName).then(
+    aiFilter(items, packages, appName, profile).then(
       (r) => {
         if (!alive) return
         // rate limit reached part-way: show what was checked; the rest is checked on the next refresh
@@ -114,7 +114,7 @@ export default function News() {
     return () => {
       alive = false
     }
-  }, [ai?.configured, loadingFast, loadingCommunity, preRanked, packages, appName, key, query, page, setAlerts])
+  }, [ai?.configured, loadingFast, loadingCommunity, preRanked, packages, appName, profile, key, query, page, setAlerts])
 
   const ranked = useMemo(() => (verdicts ? rankNews(raw, { query: rankQuery, packages, sort, ai: verdicts }) : preRanked), [verdicts, raw, rankQuery, packages, sort, preRanked])
   const all = useMemo(() => [...ranked.confident, ...ranked.low], [ranked])

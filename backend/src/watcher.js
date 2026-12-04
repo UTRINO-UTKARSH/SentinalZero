@@ -3,15 +3,15 @@
 //   every run:            OSV + registry signals + EPSS/KEV (free APIs)
 //   every Nth run:        AI news scan (costs Scrapingdog credits + Groq tokens, so less often)
 // New findings go into the hash-chained alert log; only findings not seen before are pushed.
-import { alertsFromScan, alertsFromSuspects } from './alerts.js'
+import { alertFromInvestigation, alertsFromScan, alertsFromSuspects } from './alerts.js'
 import { cleanProfile } from './risk.js'
 import { cleanPackages } from './scan.js'
 
 const FILE = 'watch.json'
 
 export class Watcher {
-  constructor({ store, alertLog, notify, runScan, newsScan = null, intervalMinutes = 60, newsEvery = 6, log = console }) {
-    Object.assign(this, { store, alertLog, notify, runScan, newsScan, newsEvery, log })
+  constructor({ store, alertLog, notify, runScan, newsScan = null, investigate = null, intervalMinutes = 60, newsEvery = 6, log = console }) {
+    Object.assign(this, { store, alertLog, notify, runScan, newsScan, investigate, newsEvery, log })
     this.intervalMs = Math.max(0, intervalMinutes) * 60_000
     this.state = store.read(FILE, { enabled: false, appName: 'My app', packages: [], profile: cleanProfile({}), runs: 0, lastRun: null, lastResult: null })
     this.running = null
@@ -82,13 +82,19 @@ export class Watcher {
     const runs = (s.runs ?? 0) + 1
     if (this.newsScan && (runs === 1 || runs % this.newsEvery === 0)) {
       try {
-        found.push(...alertsFromSuspects(await this.newsScan(s.packages), 'watch-news'))
+        const news = await this.newsScan(s.packages)
+        // with the investigator, wait for its verdicts (nobody is waiting on this request)
+        const reviewed = this.investigate ? await this.investigate(news, s) : []
+        const handled = new Set(reviewed.map((i) => `${i.ecosystem}:${i.package}`))
+        found.push(...alertsFromSuspects(news.filter((x) => !handled.has(`${x.ecosystem}:${x.name}`)), 'watch-news'))
+        found.push(...reviewed.map((i) => alertFromInvestigation(i, 'watch-news')).filter(Boolean))
       } catch (e) {
         errors.push(`news scan: ${e.message}`)
       }
     }
     const fresh = found.map((a) => this.alertLog.add(a)).filter(Boolean).map((e) => e.record)
-    const pushed = fresh.length ? await this.notify(fresh, s.appName) : { sent: false }
+    const push = fresh.filter((a) => a.notify !== false)
+    const pushed = push.length ? await this.notify(push, s.appName) : { sent: false }
     const result = {
       newAlerts: fresh.length,
       totalFindings: found.length,

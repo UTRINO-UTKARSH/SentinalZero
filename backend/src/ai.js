@@ -159,7 +159,7 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
       p.versions.forEach((v) => g.versions.add(specFromText(v, text)))
       advisoryIds(text).forEach((id) => g.named.add(id))
       g.types.add(r.type)
-      if (it && !g.sources.some((s) => s.url === it.url)) g.sources.push({ title: str(it.title, 200), url: it.url, source: it.source })
+      if (it && !g.sources.some((s) => s.url === it.url)) g.sources.push({ title: str(it.title, 200), url: it.url, source: it.source, snippet: str(it.snippet, 300), published: str(it.published ?? it.date, 40) || null })
       if (r.confidence > g.confidence) {
         g.confidence = r.confidence
         g.summary = r.summary
@@ -220,7 +220,7 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
       s.status = matched.length ? 'confirmed' : 'early-warning'
     })
   } catch {
-    pending.forEach((s) => (s.status = 'early-warning'))
+    pending.forEach((s) => ((s.status = 'source-unavailable'), (s.unavailable = ['OSV'])))
   }
 
   // Anti-panic rule: a red early warning needs two independent sites, or hard evidence on the
@@ -237,12 +237,12 @@ export async function buildSuspects(results, items, stack, fetchImpl = fetch) {
         if (hard.length) s.corroboration.push(...hard.map((x) => `registry: ${x.title}`))
         s.registrySignals = signals.slice(0, 5)
       } catch {
-        /* registry unreachable: rely on sources only */
+        s.unavailable = ['registry'] // rely on sources only, and say so
       }
       if (!s.corroboration.length) s.status = 'single-source'
     },
   )
-  const rank = { 'early-warning': 0, confirmed: 1, 'single-source': 2, 'unknown-version': 3, 'other-version': 4, watch: 5 }
+  const rank = { 'early-warning': 0, confirmed: 1, 'source-unavailable': 1.5, 'single-source': 2, 'unknown-version': 3, 'other-version': 4, watch: 5 }
   return list.sort((a, b) => rank[a.status] - rank[b.status] || b.confidence - a.confidence)
 }
 

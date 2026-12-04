@@ -1,4 +1,5 @@
 ﻿// Dashboard shell: vertical sidebar + the active section (News, Package test, Vulnerability reports).
+import { shownStatus } from '../lib/investigation'
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useClerk } from '@clerk/react'
@@ -144,7 +145,7 @@ function Sidebar() {
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const vulnerable = ws.scan?.results.filter((r) => r.status === 'vulnerable').length ?? 0
-  const early = (ws.alerts?.suspects ?? []).filter((s) => s.inStack && s.status === 'early-warning').length
+  const early = (ws.alerts?.suspects ?? []).filter((s) => s.inStack && shownStatus(s) === 'early-warning').length
 
   return (
     <>

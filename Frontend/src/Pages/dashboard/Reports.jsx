@@ -869,7 +869,7 @@ function EarlyWarnings() {
     setScanning(true)
     setError(null)
     try {
-      ws.setAlerts(await scanForEarlyWarnings(ws.packages, ws.appName))
+      ws.setAlerts(await scanForEarlyWarnings(ws.packages, ws.appName, ws.profile))
     } catch (e) {
       setError(e.message)
     }
@@ -1050,6 +1050,7 @@ const KIND = {
   vulnerability: 'Vulnerability',
   'registry-signal': 'Registry signal',
   'early-warning': 'Early warning',
+  investigation: 'Investigation',
   'news-confirmed': 'News + OSV',
 }
 

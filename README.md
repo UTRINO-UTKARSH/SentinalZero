@@ -321,3 +321,31 @@ If the backend isn't running or has no key, the News page still works with Hacke
  
 <!-- Names / GitHub handles -->
  
+
+## AI parliament (news-reported threats)
+
+When a news scan names a package in your stack, SentinalZero investigates it in the background.
+
+```
+News scan / watcher
+  └─ classify + extract (Groq, fast) ─ suspects checked against registry + OSV
+       └─ official match? alert at once
+       └─ investigation queue (one at a time, up to 2 per scan)
+            1. full text of up to 2 sources (Scrapingdog)
+            2. code checks: registry, OSV, GitHub Advisories, CISA KEV, version ranges, source origins
+            3. six seats review blind ─ cross-examine ─ chair summarises (Groq)
+            4. final status = code checks; the parliament can only hold an early warning back
+                 ├─ alert log (hash-chained) ─ webhook / email for verified and early warnings
+                 ├─ News / Reports: GET /api/investigations
+                 └─ Package test: results[].investigations
+```
+
+| Status | Meaning |
+|---|---|
+| Verified | An official advisory matches this report and your version |
+| Early warning | No matching advisory yet, but registry red flags or independent non-community reporting |
+| Insufficient evidence | Kept on record, not presented as a finding |
+| Contradicted | The registry has no such package |
+| Could not verify | A data source was unreachable. Not an all-clear |
+
+Set `GROQ_API_KEY`; model slots and limits are in `backend/.env.example`. One investigation is about 13 model calls and takes a few minutes. `node --env-file=.env scripts/parliament-smoke.js` runs one real investigation.

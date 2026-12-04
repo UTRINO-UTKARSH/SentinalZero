@@ -36,9 +36,11 @@ const toStack = (packages) =>
     .map(({ name, version, ecosystem }) => ({ name, version: version ?? null, ecosystem }))
 
 // ① classify news items and get verified suspects / early warnings for the stack
-export function aiFilter(items, packages, appName) {
+export function aiFilter(items, packages, appName, profile, investigate = false) {
   return apiPost('/api/ai/filter', {
     appName,
+    profile,
+    investigate,
     items: items.map(({ id, source, title, snippet, url }) => ({ id, source, title, snippet: snippet ?? '', url })),
     packages: toStack(packages),
   })
@@ -58,13 +60,13 @@ export function aiSearch(q, packages) {
 export const isQuestion = (q) => /\?\s*$/.test(q) || q.trim().split(/\s+/).length >= 3
 
 // Statuses worth alerting on
-export const ALERT_STATUSES = new Set(['early-warning', 'confirmed', 'single-source', 'unknown-version'])
+export const ALERT_STATUSES = new Set(['early-warning', 'confirmed', 'single-source', 'unknown-version', 'source-unavailable'])
 
 // Scan the latest community news for the user's stack and return verified suspects.
 // Uses Scrapingdog (~20 credits unless cached) + Groq.
-export async function scanForEarlyWarnings(packages, appName) {
+export async function scanForEarlyWarnings(packages, appName, profile) {
   const [fast, community] = await Promise.all([fastSources({ query: '' }), communitySignals('', packages.filter((p) => p.direct !== false))])
   const items = [...community.items.filter((i) => i.live), ...fast.items.filter((i) => !i.official)].slice(0, 20) // small batches keep Groq under its rate limit
-  const r = await aiFilter(items, packages, appName)
+  const r = await aiFilter(items, packages, appName, profile, true)
   return { ...r, scannedAt: new Date().toISOString(), scanned: items.length }
 }

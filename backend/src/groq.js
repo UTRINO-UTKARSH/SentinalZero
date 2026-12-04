@@ -106,16 +106,17 @@ export class Groq {
 
   // Ask for a JSON object. Returns { data, cached, model }.
   // The user text is cut to fit the per-prompt budget; callers should batch/chunk to avoid that.
-  async json({ system, user, maxTokens = this.maxOutputTokens }) {
+  // history: earlier turns of this conversation, sent after `user`
+  async json({ system, user, history = [], maxTokens = this.maxOutputTokens }) {
     const model = await this.model()
     const budget = this.userBudgetChars(system)
     const text = String(user).length > budget ? String(user).slice(0, budget) : String(user)
     const out = Math.min(maxTokens, this.maxOutputTokens)
-    const key = createHash('sha256').update(`${model}\n${out}\n${system}\n${text}`).digest('hex')
+    const key = createHash('sha256').update(`${model}\n${out}\n${system}\n${text}${history.length ? JSON.stringify(history) : ''}`).digest('hex')
     const hit = this.cache.get(key)
     if (hit && Date.now() - hit.at < this.ttl) return { data: await hit.promise, cached: true, model }
 
-    const run = this.queue.then(() => this.#complete(model, system, text, out))
+    const run = this.queue.then(() => this.#complete(model, system, text, out, { history }))
     this.queue = run.catch(() => {}) // keep the queue going after a failure
     this.cache.set(key, { at: Date.now(), promise: run })
     try {
@@ -161,7 +162,7 @@ export class Groq {
     }
   }
 
-  async #complete(model, system, user, maxTokens, { jsonMode = true, retried = false } = {}) {
+  async #complete(model, system, user, maxTokens, { jsonMode = true, retried = false, history = [] } = {}) {
     const body = {
       model,
       temperature: 0,
@@ -169,13 +170,14 @@ export class Groq {
       messages: [
         { role: 'system', content: system },
         { role: 'user', content: user },
+        ...history,
       ],
     }
     if (jsonMode) body.response_format = { type: 'json_object' }
     if (/gpt-oss/i.test(model)) body.reasoning_effort = 'low' // fewer hidden tokens
     if (/qwen3/i.test(model)) body.reasoning_format = 'hidden'
 
-    const slot = await this.#reserve(estimateTokens(system) + estimateTokens(user) + maxTokens)
+    const slot = await this.#reserve(estimateTokens(system) + estimateTokens(user) + (history.length ? estimateTokens(JSON.stringify(history)) : 0) + maxTokens)
     let res
     try {
       this.calls++
@@ -188,13 +190,13 @@ export class Groq {
     if (res.status === 429) {
       const wait = parseDuration(res.headers.get('retry-after')) ?? parseDuration(res.headers.get('x-ratelimit-reset-tokens')) ?? 5000
       this.blockedUntil = Math.max(this.blockedUntil, Date.now() + wait)
-      if (!retried && wait <= this.maxWaitMs) return this.#complete(model, system, user, maxTokens, { jsonMode, retried: true })
+      if (!retried && wait <= this.maxWaitMs) return this.#complete(model, system, user, maxTokens, { jsonMode, retried: true, history })
       throw new HttpError(429, `AI is busy (Groq rate limit) — try again in ${Math.ceil(wait / 1000)}s`)
     }
     if (res.status === 400 && jsonMode) {
       // some models don't support JSON mode: retry asking for JSON in the prompt only
       const text = await res.text()
-      if (/response_format|json/i.test(text)) return this.#complete(model, system, user, maxTokens, { jsonMode: false, retried })
+      if (/response_format|json/i.test(text)) return this.#complete(model, system, user, maxTokens, { jsonMode: false, retried, history })
       throw new HttpError(502, `Groq rejected the request (400)`)
     }
     if (!res.ok) throw new HttpError(502, `Groq failed: ${res.status}${res.status === 401 ? ' invalid API key' : ''}`)
@@ -304,12 +306,12 @@ export class GroqChain {
   }
 
   // Like Groq.json, but falls through the chain. Returns { data, model, cached, fallbacks: [{ model, error }] }.
-  async json({ system, user, maxTokens = this.opts.maxOutputTokens }) {
+  async json({ system, user, history = [], maxTokens = this.opts.maxOutputTokens }) {
     if (!this.configured) throw new HttpError(503, 'GROQ_API_KEY is not set')
     const av = await this.#models()
     const order = await this.chain()
     if (!order.length) throw new HttpError(502, `None of the configured models (${this.wanted.join(', ')}) is available on this Groq account`)
-    const need = estimateTokens(system) + estimateTokens(user) + maxTokens
+    const need = estimateTokens(system) + estimateTokens(user) + (history.length ? estimateTokens(JSON.stringify(history)) : 0) + maxTokens
     const fallbacks = []
     for (const model of order) {
       const ctx = av.get(model)
@@ -318,7 +320,7 @@ export class GroqChain {
         continue
       }
       try {
-        const r = await this.#client(model).json({ system, user, maxTokens })
+        const r = await this.#client(model).json({ system, user, history, maxTokens })
         this.used.push({ model, ok: true })
         return { ...r, fallbacks }
       } catch (e) {
@@ -328,7 +330,8 @@ export class GroqChain {
         if (/401|invalid API key/i.test(e.message)) throw e
       }
     }
-    throw new HttpError(502, `All models failed: ${fallbacks.map((f) => `${f.model}: ${f.error}`).join(' · ')}`)
+    const busy = fallbacks.some((f) => /rate limit|busy/i.test(f.error))
+    throw new HttpError(busy ? 429 : 502, `All models failed: ${fallbacks.map((f) => `${f.model}: ${f.error}`).join(' · ')}`)
   }
 
   stats() {

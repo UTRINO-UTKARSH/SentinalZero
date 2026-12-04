@@ -99,6 +99,49 @@ export function alertsFromScan(scan, source = 'scan') {
   return out
 }
 
+// A finished investigation -> the alert to keep. Only verified findings and labelled early warnings
+// are pushed (`notify`); the rest stay on record without being presented as confirmed.
+export function alertFromInvestigation(inv, source = 'news') {
+  const v = inv.verification
+  if (!v || v.status === 'not_applicable') return null
+  const LABEL = {
+    verified: 'Verified',
+    early_warning: 'Early warning (not yet in official databases)',
+    insufficient_evidence: 'Not confirmed (insufficient evidence)',
+    contradicted: 'Contradicted by the code checks',
+    source_unavailable: 'Could not be checked (data source unreachable)',
+  }
+  return {
+    kind: 'investigation',
+    notify: inv.status === 'verified' || inv.status === 'early_warning',
+    id: inv.status,
+    severity: inv.status === 'verified' ? v.severity : inv.status === 'early_warning' ? 'high' : 'low',
+    package: inv.package,
+    version: inv.installedVersion,
+    ecosystem: inv.ecosystem,
+    title: `${LABEL[inv.status]}: ${inv.claim || inv.package}`,
+    detail: [v.reasons[0], inv.reviewNote, v.remediation?.title].filter(Boolean).join(' '),
+    url: inv.sources[0]?.url ?? null,
+    // one entry per incident and status: a different incident, or a changed verdict, is new
+    fingerprint: `investigation|${inv.ecosystem}:${inv.package}@${inv.installedVersion ?? ''}|${inv.incidentId}|${inv.status}`,
+    investigationId: inv.id,
+    incidentId: inv.incidentId,
+    affectedVersions: inv.affectedVersions,
+    types: inv.types.join(','),
+    status: inv.status,
+    review: inv.review,
+    consensus: inv.parliament?.synthesis?.consensus ?? [],
+    disagreements: inv.parliament?.synthesis?.disagreements ?? [],
+    sources: inv.sources.filter((s) => !s.injection).map((s) => s.url),
+    flaggedSources: inv.sources.filter((s) => s.injection).map((s) => s.url),
+    remediation: v.remediation,
+    risk: v.risk,
+    verifiedAt: inv.verifiedAt,
+    history: inv.history.map(({ at, status }) => ({ at, status })),
+    source,
+  }
+}
+
 // Early warnings from the AI news filter
 export function alertsFromSuspects(suspects, source = 'news') {
   return (suspects ?? [])

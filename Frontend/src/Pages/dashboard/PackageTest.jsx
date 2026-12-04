@@ -6,6 +6,7 @@ import { aiParse, ALERT_STATUSES, scanForEarlyWarnings, useAiStatus } from '../.
 import { moneyRange, timeAgo } from '../../lib/format'
 import { ECOSYSTEM_LABEL, parseFile, parsePackages, pkgKey, resultKey, runPackageTest } from '../../lib/packages'
 import { getWatch, HANDLES, runWatch, setWatch } from '../../lib/watch'
+import { INVESTIGATION_STATUS, shownStatus } from '../../lib/investigation'
 import { alertFor, useWorkspace } from '../../lib/workspace'
 
 const ACCEPT = '.json,.txt,.lock,.yaml,.yml,.toml,.mod,.xml,.in'
@@ -31,7 +32,7 @@ export default function PackageTest() {
   async function scanNews() {
     setScanning(true)
     try {
-      ws.setAlerts(await scanForEarlyWarnings(ws.packages, ws.appName))
+      ws.setAlerts(await scanForEarlyWarnings(ws.packages, ws.appName, ws.profile))
     } catch (e) {
       setMessage({ tone: 'warn', text: `News scan failed: ${e.message}` })
     }
@@ -185,7 +186,7 @@ export default function PackageTest() {
         <>
           <div className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
             <Stat label="Tested" value={s.total} sub={`${s.direct} direct · ${s.indirect} indirect · ${timeAgo(ws.scan.at)}`} />
-            <Stat label="Early warnings" value={earlyWarnings.filter((x) => x.status === 'early-warning').length} tone={earlyWarnings.some((x) => x.status === 'early-warning') ? 'danger' : 'default'} sub="from news (AI)" />
+            <Stat label="Early warnings" value={earlyWarnings.filter((x) => shownStatus(x) === 'early-warning').length} tone={earlyWarnings.some((x) => shownStatus(x) === 'early-warning') ? 'danger' : 'default'} sub="from news (AI)" />
             <Stat label="Malware" value={s.malware} tone={s.malware ? 'danger' : 'safe'} sub="known malicious versions" />
             <Stat label="Exploited" value={s.kevUnknown ? '?' : s.kev} tone={s.kevUnknown ? 'warn' : s.kev ? 'danger' : 'safe'} sub={s.kevUnknown ? 'CISA KEV unreachable' : 'CISA KEV: attacked now'} />
             <Stat label="Vulnerable" value={s.vulnerable} tone={s.vulnerable ? 'danger' : 'safe'} sub="packages with known issues" />
@@ -430,6 +431,7 @@ function Row({ p, r, alert, onRemove }) {
         )}
       </td>
       <td className="px-3 py-3 text-right font-mono text-xs">
+        {r?.investigations?.map((i) => <InvestigationFlag key={i.id} item={i} />)}
         {r ? <span className={r.priority >= 70 ? 'font-bold text-red-300' : r.priority >= 40 ? 'text-amber-200' : 'text-zinc-500'}>{r.priority}</span> : '—'}
       </td>
       <td className="pr-4">
@@ -441,13 +443,24 @@ function Row({ p, r, alert, onRemove }) {
   )
 }
 
+// what the AI parliament + code checks concluded about a news report on this package
+function InvestigationFlag({ item }) {
+  const st = INVESTIGATION_STATUS[item.status]
+  return (
+    <span className="mr-2 inline-block" title={`News report: ${item.claim}`}>
+      <Tag tone={st?.tone}>News: {st?.label ?? item.status}</Tag>
+    </span>
+  )
+}
+
 // ① flag from the AI news filter, shown next to the OSV result
 function EarlyFlag({ alert }) {
-  if (!alert || !ALERT_STATUSES.has(alert.status)) return null
-  const label = { 'early-warning': '⚠ Early warning', confirmed: 'Reported + in OSV', 'single-source': 'Unconfirmed report', 'unknown-version': 'Reported — check version' }[alert.status]
+  const status = alert && shownStatus(alert)
+  if (!alert || !ALERT_STATUSES.has(status)) return null
+  const label = { 'source-unavailable': 'Reported — could not verify', 'early-warning': '⚠ Early warning', confirmed: 'Reported + in OSV', 'single-source': 'Unconfirmed report', 'unknown-version': 'Reported — check version' }[status]
   return (
     <span title={`${alert.summary} (${alert.sources.length} source${alert.sources.length === 1 ? '' : 's'})`}>
-      <Tag tone={alert.status === 'early-warning' ? 'red' : 'amber'}>{label}</Tag>
+      <Tag tone={status === 'early-warning' ? 'red' : 'amber'}>{label}</Tag>
     </span>
   )
 }

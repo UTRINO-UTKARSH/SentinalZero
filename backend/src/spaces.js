@@ -26,7 +26,8 @@ export function createSpaces({ store, options, maxWatchers = 200 }) {
     if (!space) {
       const own = scopedStore(store, userId)
       const alertLog = new AlertLog(own)
-      space = { alertLog, watcher: new Watcher({ ...options(userId), store: own, alertLog }) }
+      space = { store: own, alertLog }
+      space.watcher = new Watcher({ ...options(userId, space), store: own, alertLog })
       spaces.set(userId, space)
     }
     return space

@@ -1,6 +1,8 @@
 // Early warnings from the AI news filter: threats reported in community news that hit the user's
 // packages, each verified against npm/PyPI and checked against OSV.
 import { safeHref, timeAgo } from '../lib/format'
+import { shownStatus } from '../lib/investigation'
+import Investigation from './Investigation'
 import { Button, Spinner, Tag } from './ui'
 
 const TYPE = {
@@ -26,6 +28,13 @@ const STATUS = {
     tag: 'amber',
   },
   confirmed: { label: 'Confirmed', note: 'Now listed in official databases (OSV)', cls: 'border-orange-500/30 bg-orange-500/[0.05]', tag: 'amber' },
+  'source-unavailable': {
+    label: 'Could not verify',
+    note: 'An official database was unreachable, so this is not an all-clear',
+    cls: 'border-amber-400/30 bg-amber-400/[0.04]',
+    tag: 'amber',
+  },
+  contradicted: { label: 'Contradicted', note: 'The code checks contradict this report', cls: 'border-white/10 bg-white/[0.02]', tag: 'default' },
   'unknown-version': {
     label: 'Check your version',
     note: 'You use this package but your version is unknown — run a package test',
@@ -76,6 +85,8 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
             Not scanned yet. The AI reads community news (GitHub, X, Reddit, blogs), extracts which package versions are reported as compromised or vulnerable, verifies
             them, and warns you if one is in your stack <span className="text-zinc-300">before official databases list it</span>.
           </p>
+        ) : suspects.length === 0 && (alerts.errors?.length || alerts.skipped) ? (
+          <p className="text-sm text-amber-300/90">Some news items could not be analysed, so this scan is incomplete.</p>
         ) : suspects.length === 0 ? (
           <p className="text-sm text-emerald-300/90">
             ✓ No reported threats affect your packages in the {alerts.scanned ?? ''} latest news items.
@@ -83,7 +94,7 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
         ) : (
           <ul className="space-y-3">
             {suspects.map((s) => {
-              const st = STATUS[s.status] ?? STATUS['other-version']
+              const st = STATUS[shownStatus(s)] ?? STATUS['other-version']
               return (
                 <li key={`${s.ecosystem}:${s.name}`} className={`rounded-2xl border p-4 ${st.cls}`}>
                   <div className="flex flex-wrap items-center gap-2">
@@ -97,9 +108,10 @@ export default function EarlyWarnings({ alerts, ai, onScan, scanning, showOther 
                         {TYPE[t] ?? t}
                       </span>
                     ))}
-                    <span className="ml-auto text-xs text-zinc-500">AI confidence {Math.round(s.confidence * 100)}%</span>
+                    <span className="ml-auto text-xs text-zinc-500" title="How sure the model is that it read the report correctly, not the chance the threat is real">AI reading confidence {Math.round(s.confidence * 100)}%</span>
                   </div>
                   <p className="mt-1.5 text-sm text-zinc-200">{s.summary}</p>
+                  {s.investigation && <Investigation id={s.investigation.id} />}
                   <p className="mt-1 text-xs text-zinc-500">
                     {st.note}
                     {s.versions.length > 0 && <> · reported versions: {s.versions.join(', ')}</>}

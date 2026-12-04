@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { makeEmailNotifier } from './email.js'
 import { buildSuspects, explainReport, explainVuln, filterItems, parsePackagesAI, planSearch } from './ai.js'
-import { alertsFromSuspects } from './alerts.js'
+import { alertFromInvestigation, alertsFromSuspects } from './alerts.js'
+import { modelSlots } from './parliament/debate.js'
+import { createInvestigator } from './parliament/index.js'
 import { clearCookie, COOKIE, createAuth, isUserToken, parseCookies, sessionCookie } from './auth.js'
 import { openDb } from './db.js'
 import { createClerkVerifier, looksLikeJwt } from './clerk.js'
@@ -19,6 +21,7 @@ import { createGuard, isLoopback, SECURITY_HEADERS } from './security.js'
 import { getSignals } from './signals.js'
 import { Store } from './store.js'
 import { PKG_NAME, VERSION } from './verify.js'
+import { cleanProfile } from './risk.js'
 import { createSpaces } from './spaces.js'
 
 const env = process.env
@@ -31,7 +34,7 @@ const sd = new Scrapingdog({
 sd.restoreUsage(store.read('usage.json', {})) // today's budget survives restarts
 const groq = new Groq({
   apiKey: env.GROQ_API_KEY,
-  model: env.GROQ_MODEL,
+  model: env.GROQ_MODEL_FAST || env.GROQ_MODEL,
   maxPromptTokens: Number(env.GROQ_MAX_PROMPT_TOKENS ?? 500),
   maxOutputTokens: Number(env.GROQ_MAX_OUTPUT_TOKENS ?? 500),
   tokensPerMinute: env.GROQ_TOKENS_PER_MINUTE ? Number(env.GROQ_TOKENS_PER_MINUTE) : null,
@@ -154,8 +157,13 @@ function stackFrom(list) {
 // Default news feed for the stack -> AI filter -> verified suspects (used by the watcher)
 async function newsScan(packages) {
   const stack = stackFrom(packages.filter((p) => p.direct !== false && (p.ecosystem === 'npm' || p.ecosystem === 'pypi')))
-  const { items } = await getSignals(sd, { q: '', packages: stack.slice(0, 8).map((p) => p.name), ecosystem: 'npm', freshness: 'w', maxXEnrich: 0 })
-  const list = items.slice(0, 20)
+  // search each ecosystem the stack really uses, with that ecosystem's package names
+  const found = []
+  for (const ecosystem of ['npm', 'pypi']) {
+    const names = stack.filter((p) => p.ecosystem === ecosystem).slice(0, 8).map((p) => p.name)
+    if (names.length) found.push(...(await getSignals(sd, { q: '', packages: names, ecosystem, freshness: 'w', maxXEnrich: 0 })).items.slice(0, 20))
+  }
+  const list = [...new Map(found.map((it) => [it.id, it])).values()].slice(0, 20)
   const { results } = await filterItems(groq, list)
   return buildSuspects(results, list, stack)
 }
@@ -163,9 +171,21 @@ async function newsScan(packages) {
 // The webhook, alert email and the scheduled (credit-spending) news scan belong to the owner: other
 // accounts must not receive on, or spend through, the owner's channels.
 const silent = Object.assign(async () => ({ sent: false }), { configured: false, kind: null, emailConfigured: false })
+// AI parliament: reviews news-derived threats; code checks decide their status
+const investigator = createInvestigator({
+  slots: env.GROQ_API_KEY?.trim() && env.SZ_PARLIAMENT !== '0' ? modelSlots(env) : null,
+  sd: sd.configured ? sd : null,
+  githubToken: env.GITHUB_TOKEN?.trim() || null,
+  maxPerScan: Math.max(1, Number(env.SZ_INVESTIGATIONS_PER_SCAN ?? 2)),
+  maxRounds: Math.max(1, Number(env.SZ_PARLIAMENT_MAX_ROUNDS ?? 2)),
+})
+// every model call and page read of an investigation counts against the account's daily budget
+const budgetFor = (userId) => ({ charge: () => auth.chargeAI(userId), chargeSearch: () => auth.chargeSearch(userId) })
+
 const spaces = createSpaces({
   store,
-  options: (userId) => ({
+  options: (userId, space) => ({
+    investigate: (suspects, state) => investigator.submit({ space, suspects, packages: state.packages, profile: state.profile, ...budgetFor(userId) }).done,
     notify: ADMINS.has(userId) ? notify : silent,
     runScan: (pkgs, opts) => runScan(pkgs, { ...opts, signalLimit: SIGNAL_LIMIT }),
     newsScan: ADMINS.has(userId) && sd.configured && groq.configured ? newsScan : null,
@@ -316,6 +336,12 @@ const get = {
       return { models: await cliChain.chain() }
     },
   },
+  // GET /api/investigations?ids=a,b -> this account's parliamentary investigations
+  '/api/investigations': async (qs, ctx) => {
+    const ids = (qs.get('ids') ?? '').split(',').filter(Boolean)
+    const all = investigator.list(spaces.get(ctx.user.id).store)
+    return { investigations: all.filter((x) => !ids.length || ids.includes(x.id)).slice(-20).reverse().map(({ fingerprint: _, ...x }) => x) }
+  },
   // GET /api/alerts -> newest first + whether the hash chain is intact
   '/api/alerts': async (qs, ctx) => {
     const { alertLog } = spaces.get(ctx.user.id)
@@ -340,7 +366,11 @@ const post = {
   '/api/scan': {
     expensive: true,
     maxBody: MAX_FILE_BODY,
-    fn: async (body) => runScan(body.packages, { profile: body.profile, signalLimit: SIGNAL_LIMIT }),
+    fn: async (body, ctx) => {
+      const scan = await runScan(body.packages, { profile: body.profile, signalLimit: SIGNAL_LIMIT })
+      // adds what was already investigated about these packages; the scan itself is unchanged
+      return { ...scan, results: investigator.forResults(spaces.get(ctx.user.id).store, scan.results) }
+    },
   },
 
   // POST /api/cli/complete { task: "fix"|"brief"|"ask", user, maxTokens } -> AI for the CLI.
@@ -445,7 +475,13 @@ const post = {
     spend: 'search',
     fn: async (_, ctx) => {
       const { watcher } = spaces.get(ctx.user.id)
-      return { result: await watcher.run({ force: true }), ...watcher.status() }
+      // a run that waits for AI reviews can outlast the website proxy (60 s): answer and let it finish
+      let timer
+      const later = new Promise((resolve) => (timer = setTimeout(resolve, 40_000, { pending: true })))
+      const run = watcher.run({ force: true })
+      run.catch((e) => console.warn(`Watcher: ${e.message}`))
+      const result = await Promise.race([run, later]).finally(() => clearTimeout(timer))
+      return { result, ...watcher.status() }
     },
   },
 
@@ -459,9 +495,38 @@ const post = {
       const stack = stackFrom(body.packages)
       const { results, errors, skipped, model } = await filterItems(groq, items)
       const suspects = await buildSuspects(results, items, stack)
-      const { alertLog } = spaces.get(ctx.user.id)
-      const logged = alertsFromSuspects(suspects, 'news').map((a) => alertLog.add(a)).filter(Boolean)
-      if (logged.length && isAdmin(ctx.user)) await notify(logged.map((e) => e.record), String(body.appName ?? 'your app').slice(0, 80))
+      const space = spaces.get(ctx.user.id)
+      const appName = String(body.appName ?? 'your app').slice(0, 80)
+      const owner = isAdmin(ctx.user)
+      const record = async (alerts) => {
+        const logged = alerts.map((a) => a && space.alertLog.add(a)).filter(Boolean).map((e) => e.record)
+        const push = logged.filter((r) => r.notify !== false)
+        if (push.length && owner) await notify(push, appName)
+      }
+      // answers at once; each review runs in the background and records its alert when it finishes
+      // reviews cost many model calls: only when the user asked for a news scan, not on page loads
+      const { investigations } = investigator.submit({
+        space,
+        suspects: body.investigate === true ? suspects : [],
+        packages: stack,
+        profile: cleanProfile(body.profile),
+        ...budgetFor(ctx.user.id),
+        onDone: (inv) => {
+          const mine = suspects.filter((s) => s.name === inv.package && s.ecosystem === inv.ecosystem)
+          if (inv.state !== 'done') return record(alertsFromSuspects(mine, 'news'))
+          const alert = alertFromInvestigation(inv, 'news')
+          // an official match was already sent when the scan ran
+          if (alert && inv.status === 'verified' && mine.some((s) => s.status === 'confirmed')) alert.notify = false
+          return record([alert])
+        },
+      })
+      const byKey = new Map(investigations.map((i) => [`${i.ecosystem}:${i.package}`, i]))
+      for (const s of suspects) {
+        const inv = byKey.get(`${s.ecosystem}:${s.name}`)
+        if (inv && inv.state !== 'not_queued') s.investigation = { id: inv.id, state: inv.state, status: inv.status }
+      }
+      // official matches don't wait for the debate; neither do suspects that aren't being reviewed
+      await record(alertsFromSuspects(suspects.filter((s) => !s.investigation || s.status === 'confirmed'), 'news'))
       return { results, suspects, model, errors, skipped }
     },
   },
